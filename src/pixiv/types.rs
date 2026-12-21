@@ -211,7 +211,7 @@ pub enum ApiError {
     Forbidden,
     NotFound,
     RateLimited { retry_after: Option<Duration> },
-    HttpStatus(u16),
+    HttpStatus { code: u16, detail: Option<String> },
     Network(TransportErrorKind),
     ProtocolViolation(&'static str),
     Decode,
@@ -221,6 +221,11 @@ impl ApiError {
     #[must_use]
     pub const fn requires_reauth(&self) -> bool {
         matches!(self, Self::Unauthorized)
+    }
+
+    #[must_use]
+    pub const fn is_bad_request(&self) -> bool {
+        matches!(self, Self::HttpStatus { code: 400, .. })
     }
 
     #[must_use]
@@ -249,7 +254,11 @@ impl fmt::Display for ApiError {
             Self::RateLimited { .. } => {
                 f.write_str("Pixiv rate-limited the request. Try again in a moment.")
             }
-            Self::HttpStatus(code) => write!(f, "Pixiv returned HTTP {code}."),
+            Self::HttpStatus {
+                code,
+                detail: Some(detail),
+            } => write!(f, "Pixiv returned HTTP {code}: {detail}"),
+            Self::HttpStatus { code, detail: None } => write!(f, "Pixiv returned HTTP {code}."),
             Self::Network(TransportErrorKind::Timeout) => {
                 f.write_str("Pixiv timed out. Check your connection and try again.")
             }

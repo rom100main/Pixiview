@@ -40,7 +40,7 @@ pub struct SyncConfig {
 impl Default for SyncConfig {
     fn default() -> Self {
         Self {
-            page_delay: Duration::from_millis(250),
+            page_delay: Duration::from_millis(400),
             stream_delay: Duration::from_secs(1),
             base_rate_limit_backoff: Duration::from_secs(15),
             max_rate_limit_retries: 4,
@@ -215,6 +215,14 @@ where
                 let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
                 refreshed_for_call = true;
             }
+            Err(error) if error.is_bad_request() && !refreshed_for_call => {
+                // Pixiv App API can return HTTP 400 for stale tokens without standard wording;
+                // proactively refresh once before falling back to backoff retries.
+                let new_session = api.refresh_auth(&session.refresh_token).await?;
+                *session = new_session.clone();
+                let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
+                refreshed_for_call = true;
+            }
             Err(ApiError::RateLimited { retry_after })
                 if rate_limit_attempt < config.max_rate_limit_retries =>
             {
@@ -222,6 +230,17 @@ where
                 let multiplier = u32::try_from(rate_limit_attempt).unwrap_or(1);
                 let wait = retry_after
                     .unwrap_or_else(|| config.base_rate_limit_backoff.saturating_mul(multiplier))
+                    .min(Duration::from_secs(60));
+                sleep_abortable(wait).await;
+            }
+            Err(error)
+                if error.is_bad_request() && rate_limit_attempt < config.max_rate_limit_retries =>
+            {
+                rate_limit_attempt = rate_limit_attempt.saturating_add(1);
+                let multiplier = u32::try_from(rate_limit_attempt).unwrap_or(1);
+                let wait = config
+                    .base_rate_limit_backoff
+                    .saturating_mul(multiplier)
                     .min(Duration::from_secs(60));
                 sleep_abortable(wait).await;
             }
@@ -255,7 +274,7 @@ async fn sync_stream<A: BookmarkApi>(
 
     loop {
         let next_cursor = next_url.clone();
-        let page = run_with_auth_and_rate_limit(
+        let page = match run_with_auth_and_rate_limit(
             ctx.api,
             session,
             ctx.config,
@@ -270,7 +289,13 @@ async fn sync_stream<A: BookmarkApi>(
             },
         )
         .await
-        .map_err(|error| error.to_string())?;
+        {
+            Ok(page) => page,
+            // If a deep pagination `next_url` cursor still returns HTTP 400 after refresh
+            // and backoff retries, end this stream gracefully instead of aborting sync.
+            Err(error) if next_url.is_some() && error.is_bad_request() => break,
+            Err(error) => return Err(error.to_string()),
+        };
 
         if page.illusts.is_empty() {
             break;
@@ -335,7 +360,7 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
 
     loop {
         let cursor_opt = next_tags_url.clone();
-        let page = run_with_auth_and_rate_limit(
+        let page = match run_with_auth_and_rate_limit(
             ctx.api,
             session,
             ctx.config,
@@ -350,7 +375,11 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
             },
         )
         .await
-        .map_err(|error| error.to_string())?;
+        {
+            Ok(page) => page,
+            Err(error) if error.is_bad_request() => break,
+            Err(error) => return Err(error.to_string()),
+        };
 
         for bookmark_tag in page.bookmark_tags {
             let trimmed = bookmark_tag.name.trim();
@@ -373,7 +402,7 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
         loop {
             let cursor_opt = next_illust_url.clone();
             let tag_clone = tag_name.clone();
-            let page = run_with_auth_and_rate_limit(
+            let page = match run_with_auth_and_rate_limit(
                 ctx.api,
                 session,
                 ctx.config,
@@ -395,7 +424,11 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
                 },
             )
             .await
-            .map_err(|error| error.to_string())?;
+            {
+                Ok(page) => page,
+                Err(error) if error.is_bad_request() => break,
+                Err(error) => return Err(error.to_string()),
+            };
 
             if page.illusts.is_empty() {
                 break;
@@ -832,5 +865,95 @@ mod tests {
         )));
         let remaining = inc_api.public_pages.lock().ok().map(|guard| guard.len());
         assert_eq!(remaining, Some(1));
+    }
+
+    #[tokio::test]
+    async fn recovers_from_http_400_via_refresh_retry_and_skips_unrecoverable_tag_400() {
+        let store = BookmarkStore::open_in_memory()
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let bad_request = ApiError::HttpStatus {
+            code: 400,
+            detail: Some("bad cursor or tag".to_owned()),
+        };
+        let api = MockApi::new(
+            vec![
+                // Transient 400 on page 1 recovers after token refresh + retry
+                Err(bad_request.clone()),
+                Err(bad_request.clone()),
+                Ok(BookmarkPage {
+                    illusts: vec![test_illust(100, "Recovered")],
+                    next_url: Some(
+                        "https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=900"
+                            .to_owned(),
+                    ),
+                }),
+                // Persistent 400 on page 2 stops stream gracefully instead of failing sync
+                Err(bad_request.clone()),
+                Err(bad_request.clone()),
+                Err(bad_request.clone()),
+                Err(bad_request.clone()),
+            ],
+            vec![Ok(BookmarkPage {
+                illusts: vec![test_illust(200, "Private Still Synced")],
+                next_url: None,
+            })],
+        )
+        .with_user_bookmark_tags(
+            false,
+            vec![
+                PixivBookmarkTag {
+                    name: "broken-tag".to_owned(),
+                    count: 1,
+                },
+                PixivBookmarkTag {
+                    name: "good-tag".to_owned(),
+                    count: 1,
+                },
+            ],
+            vec![("good-tag", vec![test_illust(100, "Recovered")])],
+        );
+
+        // Inject persistent 400s for "broken-tag"
+        if let Ok(mut map) = api.tagged_pages.lock() {
+            map.insert(
+                (false, "broken-tag".to_owned()),
+                VecDeque::from(vec![
+                    Err(bad_request.clone()),
+                    Err(bad_request.clone()),
+                    Err(bad_request.clone()),
+                    Err(bad_request),
+                ]),
+            );
+        }
+
+        let (tx, rx) = mpsc::unbounded();
+        run_bookmark_sync(&api, &store, test_session(1), fast_config(), tx).await;
+        let events: Vec<SyncProgress> = rx.collect().await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SyncProgress::Completed {
+                fetched: 2,
+                new_count: 2
+            }
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Failed(_)))
+        );
+
+        let all = FilterState {
+            show_public: true,
+            show_private: true,
+            ..FilterState::default()
+        };
+        let res = store
+            .query_workspace(&all)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(res.total_count, 2);
+        assert!(res.tags.iter().any(|tag| tag.name == "good-tag"));
     }
 }

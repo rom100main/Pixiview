@@ -141,13 +141,67 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
-pub const fn map_status_error(status: u16, retry_after: Option<Duration>) -> ApiError {
+#[derive(Debug, Deserialize)]
+struct PixivErrorEnvelope {
+    error: Option<PixivErrorBody>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PixivErrorBody {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    user_message: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    message: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    reason: String,
+}
+
+fn extract_error_detail(body: &str) -> Option<String> {
+    let envelope: PixivErrorEnvelope = serde_json::from_str(body).ok()?;
+    let err = envelope.error?;
+    for candidate in [&err.message, &err.user_message, &err.reason] {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+fn is_pixiv_oauth_error(text: &str) -> bool {
+    contains_ascii_ci(text, "oauth")
+        || contains_ascii_ci(text, "invalid_grant")
+        || contains_ascii_ci(text, "invalid_token")
+        || contains_ascii_ci(text, "access token")
+}
+
+fn is_pixiv_rate_limit_error(text: &str) -> bool {
+    contains_ascii_ci(text, "rate limit") || contains_ascii_ci(text, "too many requests")
+}
+
+/// Classifies a non-2xx Pixiv HTTP response, handling Pixiv App API quirks where
+/// expired OAuth tokens and rate limits are frequently returned as HTTP `400`/`403`.
+#[must_use]
+pub fn classify_http_error(status: u16, retry_after: Option<Duration>, body: &str) -> ApiError {
+    let detail = extract_error_detail(body);
+    let inspect = detail.as_deref().unwrap_or(body);
+
+    if status == 401 || (status == 400 && is_pixiv_oauth_error(inspect)) {
+        return ApiError::Unauthorized;
+    }
+    if status == 429 || (matches!(status, 400 | 403) && is_pixiv_rate_limit_error(inspect)) {
+        return ApiError::RateLimited { retry_after };
+    }
     match status {
-        401 => ApiError::Unauthorized,
         403 => ApiError::Forbidden,
         404 => ApiError::NotFound,
-        429 => ApiError::RateLimited { retry_after },
-        code => ApiError::HttpStatus(code),
+        code => ApiError::HttpStatus { code, detail },
     }
 }
 
@@ -275,7 +329,7 @@ impl PixivClient {
             return Err(ApiError::Unauthorized);
         }
         if !(200..300).contains(&status) {
-            return Err(map_status_error(status, retry_after));
+            return Err(classify_http_error(status, retry_after, &body));
         }
 
         parse_auth_session(&body)
@@ -350,7 +404,7 @@ impl PixivClient {
         .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
 
         if !(200..300).contains(&status) {
-            return Err(map_status_error(status, retry_after));
+            return Err(classify_http_error(status, retry_after, &body));
         }
 
         serde_json::from_str(&body).map_err(|_| ApiError::Decode)
@@ -416,7 +470,10 @@ impl PixivClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_auth_session, validate_bookmark_tags_next_url, validate_bookmarks_next_url};
+    use super::{
+        ApiError, classify_http_error, parse_auth_session, validate_bookmark_tags_next_url,
+        validate_bookmarks_next_url,
+    };
 
     #[test]
     fn parses_oauth_token_response_with_string_user_id() {
@@ -502,6 +559,34 @@ mod tests {
                 "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1"
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn classifies_pixiv_400_oauth_and_rate_limit_responses() {
+        let oauth_400 = r#"{"error":{"user_message":"","message":"Error occurred at the OAuth process. Please check your Access Token to fix this. Error Message: invalid_grant"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, oauth_400),
+            ApiError::Unauthorized
+        );
+
+        let rate_limit_400 = r#"{"error":{"user_message":"","message":"Rate Limit"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, rate_limit_400),
+            ApiError::RateLimited { retry_after: None }
+        );
+        assert_eq!(
+            classify_http_error(403, None, rate_limit_400),
+            ApiError::RateLimited { retry_after: None }
+        );
+
+        let generic_400 = r#"{"error":{"user_message":"","message":"invalid parameter"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, generic_400),
+            ApiError::HttpStatus {
+                code: 400,
+                detail: Some("invalid parameter".to_owned()),
+            }
         );
     }
 }
