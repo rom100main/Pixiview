@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use turso::{Builder, Connection, Database, Value, params_from_iter};
 
-#[allow(unused_imports)]
+use types::{DbError, WorkspaceQueryResult};
 pub use types::{
-    DbError, FilterState, IllustCard, SortOrder, TagFilterState, TagRow, UpsertBookmark, UpsertTag,
-    UpsertUser, WorkspaceQueryResult,
+    FilterState, IllustCard, SortOrder, TagFilterState, TagRow, UpsertBookmark, UpsertTag,
+    UpsertUser,
 };
 
 const SCHEMA_STATEMENTS: &[&str] = &[

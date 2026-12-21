@@ -29,7 +29,6 @@ pub enum SortOrder {
 }
 
 impl SortOrder {
-    #[allow(dead_code)]
     pub const ALL: &[Self] = &[
         Self::NewestLiked,
         Self::OldestLiked,
@@ -38,7 +37,6 @@ impl SortOrder {
         Self::Popular,
     ];
 
-    #[allow(dead_code)]
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -119,7 +117,6 @@ impl FilterState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn toggle_include_tag(&mut self, name: &str) {
         if let Some(pos) = self.include_tags.iter().position(|tag| tag == name) {
             self.include_tags.remove(pos);
@@ -129,7 +126,6 @@ impl FilterState {
         self.include_tags.push(name.to_owned());
     }
 
-    #[allow(dead_code)]
     pub fn toggle_exclude_tag(&mut self, name: &str) {
         if let Some(pos) = self.exclude_tags.iter().position(|tag| tag == name) {
             self.exclude_tags.remove(pos);
@@ -139,7 +135,6 @@ impl FilterState {
         self.exclude_tags.push(name.to_owned());
     }
 
-    #[allow(dead_code)]
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -208,7 +203,6 @@ pub struct IllustCard {
 }
 
 /// Tag row with dynamic usage count under the currently active filter state.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagRow {
     pub name: String,

@@ -75,15 +75,80 @@ impl WorkspaceView {
         )
     }
 
+    fn workspace_body(&self, cx: &Context<Self>) -> AnyElement {
+        let banner_error = self
+            .auth
+            .status
+            .as_ref()
+            .or(self.sync.status.as_ref())
+            .or(self.browse.status.as_ref())
+            .cloned();
+
+        let grid_placeholder = if self.browse.total_count == 0 && !self.sync.syncing {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child("No bookmarks match your filters"))
+                            .description(EmptyDescription::new().child(
+                                "Adjust your search, checkboxes, or tag filters to see results.",
+                            )),
+                    ),
+                )
+                .child(
+                    Button::new("reset-filters")
+                        .primary()
+                        .label("Reset filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_filters(window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{} illustrations ready for the 6-wide grid",
+                    self.browse.total_count
+                ))
+                .into_any_element()
+        };
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p_4()
+            .gap_3()
+            .when_some(banner_error, |col, status| {
+                col.child(Alert::error("workspace-status", status))
+            })
+            .child(self.render_toolbar(cx))
+            .child(self.render_filter_checkboxes(cx))
+            .child(self.render_tag_panel(cx))
+            .child(grid_placeholder)
+            .into_any_element()
+    }
+
     fn body(&self, cx: &Context<Self>) -> AnyElement {
-        if self.auth.restoring {
+        if self.auth.restoring && self.browse.total_count == 0 {
             return v_flex()
                 .flex_1()
                 .min_h_0()
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(Spinner::new())
+                .child(Spinner::new().color(cx.theme().primary))
                 .child(
                     div()
                         .text_sm()
@@ -109,49 +174,8 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(session) = &self.auth.session {
-            let summary = if self.sync.syncing {
-                format!(
-                    "Syncing bookmarks… ({} fetched, {} new, {} matching current filters)",
-                    self.sync.fetched_count, self.sync.new_count, self.browse.total_count
-                )
-            } else {
-                format!(
-                    "{} bookmarks matching default filters",
-                    self.browse.total_count
-                )
-            };
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .when_some(
-                    self.auth
-                        .status
-                        .as_ref()
-                        .or(self.sync.status.as_ref())
-                        .or(self.browse.status.as_ref()),
-                    |col, status| {
-                        col.child(
-                            div()
-                                .p_3()
-                                .child(Alert::error("auth-status", status.clone())),
-                        )
-                    },
-                )
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(
-                                EmptyTitle::new()
-                                    .child(format!("Signed in as {}", session.user.name)),
-                            )
-                            .description(EmptyDescription::new().child(summary)),
-                    ),
-                )
-                .into_any_element();
+        if self.auth.session.is_some() || self.browse.total_count > 0 {
+            return self.workspace_body(cx);
         }
 
         v_flex()
