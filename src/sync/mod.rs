@@ -18,6 +18,93 @@ use crate::pixiv::{
 const OWNER_USER_ID_KEY: &str = "owner_user_id";
 const FULL_SYNC_COMPLETED_KEY: &str = "full_sync_completed";
 
+const fn resume_next_url_key(restrict: BookmarkRestrict) -> &'static str {
+    match restrict {
+        BookmarkRestrict::Public => "resume_public_next_url",
+        BookmarkRestrict::Private => "resume_private_next_url",
+    }
+}
+
+const fn resume_prev_max_id_key(restrict: BookmarkRestrict) -> &'static str {
+    match restrict {
+        BookmarkRestrict::Public => "resume_public_prev_max_id",
+        BookmarkRestrict::Private => "resume_private_prev_max_id",
+    }
+}
+
+const fn resume_stream_done_key(restrict: BookmarkRestrict) -> &'static str {
+    match restrict {
+        BookmarkRestrict::Public => "resume_public_done",
+        BookmarkRestrict::Private => "resume_private_done",
+    }
+}
+
+const fn resume_tags_done_key(restrict: BookmarkRestrict) -> &'static str {
+    match restrict {
+        BookmarkRestrict::Public => "resume_public_tags_done",
+        BookmarkRestrict::Private => "resume_private_tags_done",
+    }
+}
+
+async fn load_stream_cursor(
+    store: &BookmarkStore,
+    restrict: BookmarkRestrict,
+) -> Result<(Option<String>, Option<i64>), String> {
+    let saved_url = store
+        .get_sync_state(resume_next_url_key(restrict))
+        .await
+        .map_err(|error| error.to_string())?
+        .filter(|url| !url.trim().is_empty());
+    let saved_prev_max_id = store
+        .get_sync_state(resume_prev_max_id_key(restrict))
+        .await
+        .map_err(|error| error.to_string())?
+        .and_then(|raw| raw.parse::<i64>().ok());
+    Ok((saved_url, saved_prev_max_id))
+}
+
+async fn save_stream_cursor(
+    store: &BookmarkStore,
+    restrict: BookmarkRestrict,
+    next_url: Option<&str>,
+    prev_max_id: Option<i64>,
+) -> Result<(), String> {
+    if let Some(cursor) = next_url {
+        store
+            .set_sync_state(resume_next_url_key(restrict), cursor)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(max_id) = prev_max_id {
+            store
+                .set_sync_state(resume_prev_max_id_key(restrict), &max_id.to_string())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    } else {
+        clear_stream_cursor(store, restrict).await;
+    }
+    Ok(())
+}
+
+async fn clear_stream_cursor(store: &BookmarkStore, restrict: BookmarkRestrict) {
+    let _ = store.delete_sync_state(resume_next_url_key(restrict)).await;
+    let _ = store
+        .delete_sync_state(resume_prev_max_id_key(restrict))
+        .await;
+}
+
+async fn clear_all_resume_state(store: &BookmarkStore) {
+    for restrict in [BookmarkRestrict::Public, BookmarkRestrict::Private] {
+        clear_stream_cursor(store, restrict).await;
+        let _ = store
+            .delete_sync_state(resume_stream_done_key(restrict))
+            .await;
+        let _ = store
+            .delete_sync_state(resume_tags_done_key(restrict))
+            .await;
+    }
+}
+
 /// Live events emitted by [`run_bookmark_sync`] to keep the UI synchronized.
 #[derive(Clone, Debug)]
 pub enum SyncProgress {
@@ -319,8 +406,21 @@ async fn sync_stream<A: BookmarkApi>(
         .existing_illust_ids(restrict.is_private())
         .await
         .map_err(|error| error.to_string())?;
-    let mut tracker = PageOrderTracker::new();
-    let mut next_url: Option<String> = None;
+
+    let (mut next_url, prev_max_id) = if incremental {
+        (None, None)
+    } else {
+        load_stream_cursor(ctx.store, restrict).await?
+    };
+
+    if next_url.is_some() {
+        let scope = restrict.as_api_str();
+        let _ = ctx
+            .progress_tx
+            .unbounded_send(SyncProgress::Phase(format!("Resuming {scope} bookmarks…")));
+    }
+
+    let mut tracker = PageOrderTracker::with_previous_max_id(prev_max_id);
     let mut consecutive_duplicate_pages: usize = 0;
 
     loop {
@@ -372,6 +472,17 @@ async fn sync_stream<A: BookmarkApi>(
             .await
             .map_err(|error| error.to_string())?;
 
+        next_url = page.next_url.filter(|url| !url.trim().is_empty());
+        if !incremental {
+            save_stream_cursor(
+                ctx.store,
+                restrict,
+                next_url.as_deref(),
+                tracker.previous_max_id(),
+            )
+            .await?;
+        }
+
         totals.fetched = totals.fetched.saturating_add(batch.len());
         totals.new_count = totals.new_count.saturating_add(page_new);
         let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
@@ -389,12 +500,15 @@ async fn sync_stream<A: BookmarkApi>(
             break;
         }
 
-        next_url = page.next_url.filter(|url| !url.trim().is_empty());
         if next_url.is_none() {
             break;
         }
 
         sleep_abortable(ctx.config.page_delay).await;
+    }
+
+    if !incremental {
+        clear_stream_cursor(ctx.store, restrict).await;
     }
 
     Ok(())
@@ -551,25 +665,58 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
             sleep_abortable(config.stream_delay).await;
         }
         let scope = restrict.as_api_str();
-        let _ =
-            progress_tx.unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
-        if let Err(error) =
-            sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
-        {
-            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-            return;
+        let stream_done = !incremental
+            && store
+                .get_sync_state(resume_stream_done_key(restrict))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+        if !stream_done {
+            let _ = progress_tx
+                .unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
+            if let Err(error) =
+                sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
+            {
+                let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+                return;
+            }
+            if !incremental {
+                let _ = store
+                    .set_sync_state(resume_stream_done_key(restrict), "1")
+                    .await;
+            }
         }
-        let _ = progress_tx.unbounded_send(SyncProgress::Phase(format!(
-            "Syncing {scope} bookmark tags…"
-        )));
-        if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await {
-            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-            return;
+
+        let tags_done = !incremental
+            && store
+                .get_sync_state(resume_tags_done_key(restrict))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+        if !tags_done {
+            let _ = progress_tx.unbounded_send(SyncProgress::Phase(format!(
+                "Syncing {scope} bookmark tags…"
+            )));
+            if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await
+            {
+                let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+                return;
+            }
+            if !incremental {
+                let _ = store
+                    .set_sync_state(resume_tags_done_key(restrict), "1")
+                    .await;
+            }
         }
     }
 
     if !full_done {
         let _ = store.set_sync_state(FULL_SYNC_COMPLETED_KEY, "1").await;
+        clear_all_resume_state(store).await;
     }
 
     let _ = progress_tx.unbounded_send(SyncProgress::Completed {
@@ -603,6 +750,7 @@ mod tests {
         public_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
         private_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
         tagged_pages: Mutex<TaggedPagesMap>,
+        received_next_urls: Mutex<Vec<Option<String>>>,
         refresh_count: Mutex<usize>,
     }
 
@@ -617,6 +765,7 @@ mod tests {
                 public_tags: Mutex::new(VecDeque::new()),
                 private_tags: Mutex::new(VecDeque::new()),
                 tagged_pages: Mutex::new(HashMap::new()),
+                received_next_urls: Mutex::new(Vec::new()),
                 refresh_count: Mutex::new(0),
             }
         }
@@ -660,8 +809,13 @@ mod tests {
             _user_id: i64,
             restrict: BookmarkRestrict,
             tag: Option<&str>,
-            _next_url: Option<&str>,
+            next_url: Option<&str>,
         ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send {
+            if tag.is_none()
+                && let Ok(mut recorded) = self.received_next_urls.lock()
+            {
+                recorded.push(next_url.map(ToOwned::to_owned));
+            }
             if let Some(tag_name) = tag {
                 let next = self
                     .tagged_pages
@@ -1017,5 +1171,109 @@ mod tests {
             .unwrap_or_else(|_| std::process::abort());
         assert_eq!(res.total_count, 2);
         assert!(res.tags.iter().any(|tag| tag.name == "good-tag"));
+    }
+
+    #[tokio::test]
+    async fn resumes_interrupted_initial_sync_from_saved_cursor_and_clears_state() {
+        let store = BookmarkStore::open_in_memory()
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let cursor = "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=500";
+
+        // First run saves page 1 then fails on page 2 (simulating app close / outage)
+        let first_api = MockApi::new(
+            vec![
+                Ok(BookmarkPage {
+                    illusts: vec![test_illust(10, "Page 1 Item")],
+                    next_url: Some(cursor.to_owned()),
+                }),
+                Err(ApiError::HttpStatus {
+                    code: 503,
+                    detail: None,
+                }),
+            ],
+            vec![],
+        );
+        let (tx1, rx1) = mpsc::unbounded();
+        run_bookmark_sync(&first_api, &store, test_session(1), fast_config(), tx1).await;
+        let events1: Vec<SyncProgress> = rx1.collect().await;
+        assert!(
+            events1
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Failed(_)))
+        );
+        assert_eq!(
+            store
+                .get_sync_state(resume_next_url_key(BookmarkRestrict::Public))
+                .await
+                .unwrap_or_else(|_| std::process::abort())
+                .as_deref(),
+            Some(cursor)
+        );
+        assert_eq!(
+            store
+                .get_sync_state(resume_prev_max_id_key(BookmarkRestrict::Public))
+                .await
+                .unwrap_or_else(|_| std::process::abort())
+                .as_deref(),
+            Some("500")
+        );
+
+        // Second run resumes directly from `cursor` and finishes cleanly
+        let second_api = MockApi::new(
+            vec![Ok(BookmarkPage {
+                illusts: vec![test_illust(11, "Page 2 Item")],
+                next_url: None,
+            })],
+            vec![Ok(BookmarkPage {
+                illusts: vec![test_illust(20, "Private Item")],
+                next_url: None,
+            })],
+        );
+        let (tx2, rx2) = mpsc::unbounded();
+        run_bookmark_sync(&second_api, &store, test_session(1), fast_config(), tx2).await;
+        let events2: Vec<SyncProgress> = rx2.collect().await;
+        assert!(events2.iter().any(|event| matches!(
+            event,
+            SyncProgress::Completed {
+                fetched: 2,
+                new_count: 2
+            }
+        )));
+
+        // First public request of the resumed run MUST use the saved cursor
+        let recorded = second_api
+            .received_next_urls
+            .lock()
+            .ok()
+            .map_or_default(|guard| guard.clone());
+        assert_eq!(recorded.first().cloned().flatten().as_deref(), Some(cursor));
+
+        // Resume keys cleared and full_sync_completed marked
+        assert_eq!(
+            store
+                .get_sync_state(FULL_SYNC_COMPLETED_KEY)
+                .await
+                .unwrap_or_else(|_| std::process::abort())
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            store
+                .get_sync_state(resume_next_url_key(BookmarkRestrict::Public))
+                .await
+                .unwrap_or_else(|_| std::process::abort()),
+            None
+        );
+
+        // Page 1 (id 10) still sorts before Page 2 (id 11) in NewestLiked order
+        let res = store
+            .query_workspace(&FilterState::default())
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(
+            res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![10, 11]
+        );
     }
 }

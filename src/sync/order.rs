@@ -30,11 +30,22 @@ pub struct PageOrderTracker {
 }
 
 impl PageOrderTracker {
+    #[cfg(test)]
     #[must_use]
     pub const fn new() -> Self {
         Self {
             previous_max_id: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_previous_max_id(previous_max_id: Option<i64>) -> Self {
+        Self { previous_max_id }
+    }
+
+    #[must_use]
+    pub const fn previous_max_id(&self) -> Option<i64> {
+        self.previous_max_id
     }
 
     /// Returns one strictly decreasing `bookmark_order` value per item on the page.

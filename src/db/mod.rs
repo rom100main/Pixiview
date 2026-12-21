@@ -307,6 +307,18 @@ impl BookmarkStore {
         Ok(())
     }
 
+    /// Removes a metadata key from `sync_state`.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_sync_state(&self, key: &str) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM sync_state WHERE key = ?1", [key])
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
     /// Clears all cached bookmarks, artists, tags, and sync markers (used on account switch).
     ///
     /// # Errors
