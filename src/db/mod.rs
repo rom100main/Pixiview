@@ -79,10 +79,32 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     )",
 ];
 
+const SCHEMA_VERIFY_QUERIES: &[&str] = &[
+    "SELECT id, name, account, profile_image_url, is_followed FROM users LIMIT 0",
+    "SELECT id, user_id, title, illust_type, caption, create_date, page_count, width, height, \
+            sanity_level, total_view, total_bookmarks, visible, x_restrict, illust_ai_type, \
+            bookmark_private, bookmark_order, square_medium_url, medium_url, large_url, \
+            image_urls_json, meta_pages_json, tools_json \
+     FROM illusts LIMIT 0",
+    "SELECT id, name, translated_name FROM tags LIMIT 0",
+    "SELECT illust_id, tag_id, source FROM illust_tags LIMIT 0",
+    "SELECT key, value FROM sync_state LIMIT 0",
+];
+
 fn default_db_path() -> Result<PathBuf, DbError> {
     let base = dirs::data_local_dir()
         .ok_or_else(|| DbError::Init("could not locate local app data directory".to_owned()))?;
     Ok(base.join("Pixiview").join("pixiview.db"))
+}
+
+fn remove_db_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let base = path.as_os_str();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = base.to_os_string();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(sidecar));
+    }
 }
 
 /// Cloneable handle to the local embedded Turso `SQLite` database.
@@ -101,14 +123,25 @@ impl BookmarkStore {
         Self::open(&path).await
     }
 
-    /// Opens (or creates) a local embedded Turso database at `path` and applies migrations.
+    /// Opens (or creates) a local embedded Turso database at `path`.
+    ///
+    /// If the existing file is unreadable, corrupted, or incompatible with the current
+    /// schema, it is removed and rebuilt cleanly from scratch.
     ///
     /// # Errors
-    /// Returns [`DbError::Init`] if creating parent folders, opening, or migrating fails.
+    /// Returns [`DbError::Init`] if creating parent folders or initializing a fresh database fails.
     pub async fn open(path: &Path) -> Result<Self, DbError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| DbError::Init(error.to_string()))?;
         }
+        if let Ok(store) = Self::open_once(path).await {
+            return Ok(store);
+        }
+        remove_db_files(path);
+        Self::open_once(path).await
+    }
+
+    async fn open_once(path: &Path) -> Result<Self, DbError> {
         let path_str = path.to_string_lossy().into_owned();
         let db = Builder::new_local(&path_str)
             .build()
@@ -116,6 +149,7 @@ impl BookmarkStore {
             .map_err(|error| DbError::Init(error.to_string()))?;
         let store = Self { db: Arc::new(db) };
         store.migrate().await?;
+        store.verify_schema().await?;
         Ok(store)
     }
 
@@ -131,6 +165,7 @@ impl BookmarkStore {
             .map_err(|error| DbError::Init(error.to_string()))?;
         let store = Self { db: Arc::new(db) };
         store.migrate().await?;
+        store.verify_schema().await?;
         Ok(store)
     }
 
@@ -144,6 +179,21 @@ impl BookmarkStore {
         let conn = self.connect()?;
         for statement in SCHEMA_STATEMENTS {
             conn.execute(statement, ())
+                .await
+                .map_err(|error| DbError::Init(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn verify_schema(&self) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        for statement in SCHEMA_VERIFY_QUERIES {
+            let mut rows = conn
+                .query(statement, ())
+                .await
+                .map_err(|error| DbError::Init(error.to_string()))?;
+            let _ = rows
+                .next()
                 .await
                 .map_err(|error| DbError::Init(error.to_string()))?;
         }
@@ -962,5 +1012,50 @@ mod tests {
             filtered.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
             vec![101, 102]
         );
+    }
+
+    #[tokio::test]
+    async fn open_rebuilds_corrupt_and_incompatible_local_db_automatically() {
+        let dir = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+        let db_path = dir.path().join("pixiview.db");
+
+        // 1. Corrupt non-SQLite bytes on disk -> rebuilt automatically
+        std::fs::write(&db_path, b"not a valid sqlite database")
+            .unwrap_or_else(|_| std::process::abort());
+        let store = BookmarkStore::open(&db_path)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let res = store
+            .query_workspace(&FilterState::default())
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(res.total_count, 0);
+        drop(store);
+
+        // 2. Incompatible schema (missing `source` column on `illust_tags`) -> rebuilt automatically
+        remove_db_files(&db_path);
+        let path_str = db_path.to_string_lossy().into_owned();
+        let old_db = Builder::new_local(&path_str)
+            .build()
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let old_conn = old_db.connect().unwrap_or_else(|_| std::process::abort());
+        old_conn
+            .execute(
+                "CREATE TABLE illust_tags (illust_id INTEGER NOT NULL, tag_id INTEGER NOT NULL)",
+                (),
+            )
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        drop(old_conn);
+        drop(old_db);
+
+        let rebuilt = BookmarkStore::open(&db_path)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        rebuilt
+            .replace_user_bookmark_tags(false, &[])
+            .await
+            .unwrap_or_else(|_| std::process::abort());
     }
 }
