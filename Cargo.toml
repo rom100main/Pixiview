@@ -1,0 +1,45 @@
+[package]
+name = "pixiview"
+version = "0.1.0"
+edition = "2024"
+description = "A desktop Pixiv bookmark explorer built with GPUI Kit and Turso."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "pixiview"
+path = "src/main.rs"
+
+[dependencies]
+futures = "0.3.34"
+gpui-kit = "1.1.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "stream"] }
+tokio = { version = "1.54.2", features = ["rt", "rt-multi-thread", "sync", "time"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+excessive_nesting = "deny"
+# DENY PANICS:
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
