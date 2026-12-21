@@ -7,7 +7,7 @@ mod tag_panel;
 mod toolbar;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -59,13 +59,72 @@ struct AuthState {
     generation: Generation,
 }
 
+#[derive(Clone, Debug)]
+struct RetryNotice {
+    reason: String,
+    attempt: usize,
+    max_attempts: usize,
+    retry_at: Instant,
+}
+
 #[derive(Default)]
 struct SyncState {
     syncing: bool,
     fetched_count: usize,
     new_count: usize,
+    phase: Option<String>,
+    retry: Option<RetryNotice>,
+    last_status: Option<String>,
     status: Option<String>,
     task: Option<Task<()>>,
+    countdown_task: Option<Task<()>>,
+}
+
+impl SyncState {
+    fn live_status(&self, now: Instant) -> Option<String> {
+        if let Some(retry) = &self.retry {
+            let remaining = retry.retry_at.checked_duration_since(now).map_or(0, |dur| {
+                dur.as_secs()
+                    .saturating_add(u64::from(dur.subsec_nanos() > 0))
+            });
+            let when = if remaining == 0 {
+                "now".to_owned()
+            } else {
+                format!("in {remaining}s")
+            };
+            return Some(format!(
+                "Retrying ({}/{}) {when}: {}",
+                retry.attempt, retry.max_attempts, retry.reason
+            ));
+        }
+        if self.syncing {
+            return Some(
+                self.phase
+                    .clone()
+                    .unwrap_or_else(|| "Syncing bookmarks…".to_owned()),
+            );
+        }
+        self.last_status.clone()
+    }
+
+    fn toolbar_summary(&self, total_shown: usize, now: Instant) -> String {
+        if self.syncing {
+            let headline = self
+                .live_status(now)
+                .unwrap_or_else(|| "Syncing…".to_owned());
+            if self.fetched_count > 0 {
+                return format!(
+                    "{headline} · {} fetched ({} new) · {total_shown} shown",
+                    self.fetched_count, self.new_count
+                );
+            }
+            return format!("{headline} · {total_shown} shown");
+        }
+        if let Some(last) = &self.last_status {
+            return format!("{total_shown} bookmarks · {last}");
+        }
+        format!("{total_shown} bookmarks")
+    }
 }
 
 struct BrowseState {
@@ -432,6 +491,9 @@ impl WorkspaceView {
         self.sync.syncing = true;
         self.sync.fetched_count = 0;
         self.sync.new_count = 0;
+        self.sync.phase = Some("Starting sync…".to_owned());
+        self.sync.retry = None;
+        self.sync.countdown_task = None;
         self.sync.status = None;
         cx.notify();
 
@@ -458,17 +520,62 @@ impl WorkspaceView {
             }
             let _ = this.update(cx, |this, cx| {
                 this.sync.syncing = false;
+                this.sync.retry = None;
+                this.sync.countdown_task = None;
                 this.sync.task = None;
                 cx.notify();
             });
         }));
     }
 
+    fn start_retry_countdown(&mut self, retry_at: Instant, cx: &Context<Self>) {
+        self.sync.countdown_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.sync.retry.is_some()
+                            && retry_at.checked_duration_since(Instant::now()).is_some()
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn handle_sync_event(&mut self, event: SyncProgress, cx: &mut Context<Self>) -> bool {
         match event {
+            SyncProgress::Phase(phase) => {
+                self.sync.phase = Some(phase);
+                self.sync.retry = None;
+                self.sync.countdown_task = None;
+                cx.notify();
+                true
+            }
+            SyncProgress::Retrying {
+                reason,
+                attempt,
+                max_attempts,
+                retry_at,
+            } => {
+                self.sync.retry = Some(RetryNotice {
+                    reason,
+                    attempt,
+                    max_attempts,
+                    retry_at,
+                });
+                self.start_retry_countdown(retry_at, cx);
+                cx.notify();
+                true
+            }
             SyncProgress::BatchSaved { fetched, new_count } => {
                 self.sync.fetched_count = fetched;
                 self.sync.new_count = new_count;
+                self.sync.retry = None;
+                self.sync.countdown_task = None;
                 self.schedule_query(cx);
                 cx.notify();
                 true
@@ -486,13 +593,25 @@ impl WorkspaceView {
                 self.sync.fetched_count = fetched;
                 self.sync.new_count = new_count;
                 self.sync.syncing = false;
+                self.sync.phase = None;
+                self.sync.retry = None;
+                self.sync.countdown_task = None;
                 self.sync.status = None;
+                self.sync.last_status = Some(if new_count > 0 {
+                    format!("Last sync: +{new_count} new ({fetched} checked)")
+                } else {
+                    format!("Last sync: up to date ({fetched} checked)")
+                });
                 self.schedule_query(cx);
                 cx.notify();
                 false
             }
             SyncProgress::Failed(message) => {
                 self.sync.syncing = false;
+                self.sync.phase = None;
+                self.sync.retry = None;
+                self.sync.countdown_task = None;
+                self.sync.last_status = Some(format!("Last sync failed: {message}"));
                 self.sync.status = Some(message);
                 cx.notify();
                 false
@@ -541,9 +660,13 @@ impl WorkspaceView {
         self.auth.login_task = None;
         self.auth.auth_task = None;
         self.sync.task = None;
+        self.sync.countdown_task = None;
         self.sync.syncing = false;
         self.sync.fetched_count = 0;
         self.sync.new_count = 0;
+        self.sync.phase = None;
+        self.sync.retry = None;
+        self.sync.last_status = None;
         self.sync.status = None;
         self.browse.query_task = None;
         self.browse.search_debounce_task = None;
@@ -560,5 +683,50 @@ impl WorkspaceView {
         self.auth.generation.advance();
         let _ = clear_session();
         self.start_login(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{RetryNotice, SyncState};
+
+    #[test]
+    fn formats_live_retry_countdown_phase_and_last_status() {
+        let now = Instant::now();
+        let retry_at = now.checked_add(Duration::from_secs(14)).unwrap_or(now);
+
+        let mut state = SyncState {
+            syncing: true,
+            fetched_count: 90,
+            new_count: 5,
+            phase: Some("Syncing public bookmarks…".to_owned()),
+            ..SyncState::default()
+        };
+        assert_eq!(
+            state.toolbar_summary(42, now),
+            "Syncing public bookmarks… · 90 fetched (5 new) · 42 shown"
+        );
+
+        state.retry = Some(RetryNotice {
+            reason: "Rate limited by Pixiv".to_owned(),
+            attempt: 2,
+            max_attempts: 4,
+            retry_at,
+        });
+        assert_eq!(
+            state.live_status(now).as_deref(),
+            Some("Retrying (2/4) in 14s: Rate limited by Pixiv")
+        );
+
+        state.syncing = false;
+        state.retry = None;
+        state.phase = None;
+        state.last_status = Some("Last sync: +5 new (90 checked)".to_owned());
+        assert_eq!(
+            state.toolbar_summary(42, now),
+            "42 bookmarks · Last sync: +5 new (90 checked)"
+        );
     }
 }

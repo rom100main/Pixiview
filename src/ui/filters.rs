@@ -1,4 +1,6 @@
 //! Bookmark visibility, AI classification, and age-rating filter checkboxes.
+use std::time::Instant;
+
 use gpui_kit::component::{ActiveTheme, checkbox::Checkbox, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
@@ -15,13 +17,13 @@ impl WorkspaceView {
 
     pub(super) fn render_filter_checkboxes(&self, cx: &Context<Self>) -> AnyElement {
         let filter = &self.browse.filter;
-        let status_summary = if self.sync.syncing {
-            format!(
-                "Syncing… {} fetched ({} new) · {} shown",
-                self.sync.fetched_count, self.sync.new_count, self.browse.total_count
-            )
+        let status_summary = self
+            .sync
+            .toolbar_summary(self.browse.total_count, Instant::now());
+        let status_color = if self.sync.retry.is_some() {
+            cx.theme().warning
         } else {
-            format!("{} bookmarks", self.browse.total_count)
+            cx.theme().muted_foreground
         };
 
         h_flex()
@@ -104,7 +106,7 @@ impl WorkspaceView {
                 div()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(status_color)
                     .child(status_summary),
             )
             .into_any_element()

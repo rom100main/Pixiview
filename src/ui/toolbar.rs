@@ -1,4 +1,6 @@
 //! Top workspace toolbar: main bookmark search input, sort dropdown, and sync button.
+use std::time::Instant;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::{
@@ -11,10 +13,14 @@ use super::WorkspaceView;
 impl WorkspaceView {
     pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
         let sync_button = if self.sync.syncing {
+            let tooltip = self
+                .sync
+                .live_status(Instant::now())
+                .unwrap_or_else(|| "Syncing bookmarks…".to_owned());
             Button::new("sync-bookmarks")
                 .outline()
                 .disabled(true)
-                .tooltip("Syncing bookmarks…")
+                .tooltip(tooltip)
                 .accessibility_label("Syncing bookmarks")
                 .child(
                     Spinner::new()
@@ -22,10 +28,15 @@ impl WorkspaceView {
                         .color(cx.theme().primary),
                 )
         } else {
+            let tooltip = self
+                .sync
+                .last_status
+                .clone()
+                .unwrap_or_else(|| "Sync bookmarks".to_owned());
             Button::new("sync-bookmarks")
                 .outline()
                 .icon(IconName::RefreshCw)
-                .tooltip("Sync bookmarks")
+                .tooltip(tooltip)
                 .accessibility_label("Sync bookmarks")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.start_sync(cx);

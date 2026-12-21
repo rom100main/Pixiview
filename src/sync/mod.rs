@@ -4,7 +4,7 @@ mod order;
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
 
@@ -21,9 +21,22 @@ const FULL_SYNC_COMPLETED_KEY: &str = "full_sync_completed";
 /// Live events emitted by [`run_bookmark_sync`] to keep the UI synchronized.
 #[derive(Clone, Debug)]
 pub enum SyncProgress {
-    BatchSaved { fetched: usize, new_count: usize },
+    Phase(String),
+    Retrying {
+        reason: String,
+        attempt: usize,
+        max_attempts: usize,
+        retry_at: Instant,
+    },
+    BatchSaved {
+        fetched: usize,
+        new_count: usize,
+    },
     SessionRefreshed(AuthSession),
-    Completed { fetched: usize, new_count: usize },
+    Completed {
+        fetched: usize,
+        new_count: usize,
+    },
     Failed(String),
 }
 
@@ -184,6 +197,18 @@ async fn ensure_owner_matches(store: &BookmarkStore, user_id: i64) -> Result<(),
         .map_err(|error| error.to_string())
 }
 
+fn retry_reason(error: &ApiError) -> String {
+    match error {
+        ApiError::RateLimited { .. } => "Rate limited by Pixiv".to_owned(),
+        ApiError::HttpStatus {
+            code,
+            detail: Some(detail),
+        } => format!("HTTP {code}: {detail}"),
+        ApiError::HttpStatus { code, detail: None } => format!("HTTP {code}"),
+        other => other.to_string(),
+    }
+}
+
 async fn run_with_auth_and_rate_limit<A, T, F, Fut>(
     api: &A,
     session: &mut AuthSession,
@@ -201,6 +226,8 @@ where
 
     loop {
         if session.needs_refresh() && !refreshed_for_call {
+            let _ = progress_tx
+                .unbounded_send(SyncProgress::Phase("Refreshing Pixiv session…".to_owned()));
             let new_session = api.refresh_auth(&session.refresh_token).await?;
             *session = new_session.clone();
             let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
@@ -210,6 +237,9 @@ where
         match request(session.access_token.clone(), session.user.id).await {
             Ok(value) => return Ok(value),
             Err(ApiError::Unauthorized) if !refreshed_for_call => {
+                let _ = progress_tx.unbounded_send(SyncProgress::Phase(
+                    "Session expired, refreshing…".to_owned(),
+                ));
                 let new_session = api.refresh_auth(&session.refresh_token).await?;
                 *session = new_session.clone();
                 let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
@@ -218,12 +248,15 @@ where
             Err(error) if error.is_bad_request() && !refreshed_for_call => {
                 // Pixiv App API can return HTTP 400 for stale tokens without standard wording;
                 // proactively refresh once before falling back to backoff retries.
+                let _ = progress_tx.unbounded_send(SyncProgress::Phase(
+                    "HTTP 400, refreshing session…".to_owned(),
+                ));
                 let new_session = api.refresh_auth(&session.refresh_token).await?;
                 *session = new_session.clone();
                 let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
                 refreshed_for_call = true;
             }
-            Err(ApiError::RateLimited { retry_after })
+            Err(error @ ApiError::RateLimited { retry_after })
                 if rate_limit_attempt < config.max_rate_limit_retries =>
             {
                 rate_limit_attempt = rate_limit_attempt.saturating_add(1);
@@ -231,6 +264,15 @@ where
                 let wait = retry_after
                     .unwrap_or_else(|| config.base_rate_limit_backoff.saturating_mul(multiplier))
                     .min(Duration::from_secs(60));
+                let retry_at = Instant::now()
+                    .checked_add(wait)
+                    .unwrap_or_else(Instant::now);
+                let _ = progress_tx.unbounded_send(SyncProgress::Retrying {
+                    reason: retry_reason(&error),
+                    attempt: rate_limit_attempt,
+                    max_attempts: config.max_rate_limit_retries,
+                    retry_at,
+                });
                 sleep_abortable(wait).await;
             }
             Err(error)
@@ -242,6 +284,15 @@ where
                     .base_rate_limit_backoff
                     .saturating_mul(multiplier)
                     .min(Duration::from_secs(60));
+                let retry_at = Instant::now()
+                    .checked_add(wait)
+                    .unwrap_or_else(Instant::now);
+                let _ = progress_tx.unbounded_send(SyncProgress::Retrying {
+                    reason: retry_reason(&error),
+                    attempt: rate_limit_attempt,
+                    max_attempts: config.max_rate_limit_retries,
+                    retry_at,
+                });
                 sleep_abortable(wait).await;
             }
             Err(error) => return Err(error),
@@ -499,12 +550,18 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
         if idx > 0 {
             sleep_abortable(config.stream_delay).await;
         }
+        let scope = restrict.as_api_str();
+        let _ =
+            progress_tx.unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
         if let Err(error) =
             sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
         {
             let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
             return;
         }
+        let _ = progress_tx.unbounded_send(SyncProgress::Phase(format!(
+            "Syncing {scope} bookmark tags…"
+        )));
         if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await {
             let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
             return;
@@ -931,6 +988,11 @@ mod tests {
         run_bookmark_sync(&api, &store, test_session(1), fast_config(), tx).await;
         let events: Vec<SyncProgress> = rx.collect().await;
 
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Retrying { .. }))
+        );
         assert!(events.iter().any(|event| matches!(
             event,
             SyncProgress::Completed {

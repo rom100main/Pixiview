@@ -1,5 +1,7 @@
 //! Scrollable workspace content list combining the top search/filter/tag controls
 //! (item 0) with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
+use std::time::Instant;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme,
@@ -88,6 +90,15 @@ impl WorkspaceView {
 
         let empty_section = if self.browse.illusts.is_empty() {
             if self.sync.syncing {
+                let status_line = self
+                    .sync
+                    .live_status(Instant::now())
+                    .unwrap_or_else(|| "Syncing your Pixiv bookmarks…".to_owned());
+                let detail_line = if self.sync.fetched_count > 0 {
+                    format!("{status_line} ({} fetched)", self.sync.fetched_count)
+                } else {
+                    status_line
+                };
                 Some(
                     v_flex()
                         .w_full()
@@ -99,11 +110,12 @@ impl WorkspaceView {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "Syncing your Pixiv bookmarks… ({} fetched)",
-                                    self.sync.fetched_count
-                                )),
+                                .text_color(if self.sync.retry.is_some() {
+                                    cx.theme().warning
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(detail_line),
                         )
                         .into_any_element(),
                 )
