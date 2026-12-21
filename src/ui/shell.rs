@@ -74,32 +74,7 @@ impl WorkspaceView {
         )
     }
 
-    fn workspace_body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let banner_error = self
-            .auth
-            .status
-            .as_ref()
-            .or(self.sync.status.as_ref())
-            .or(self.browse.status.as_ref())
-            .cloned();
-
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .p_4()
-            .gap_3()
-            .when_some(banner_error, |col, status| {
-                col.child(Alert::error("workspace-status", status))
-            })
-            .child(self.render_toolbar(cx))
-            .child(self.render_filter_checkboxes(cx))
-            .child(self.render_tag_panel(cx))
-            .child(self.render_illust_grid(window, cx))
-            .into_any_element()
-    }
-
-    fn body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn body(&self, cx: &Context<Self>) -> AnyElement {
         if self.auth.restoring && self.browse.total_count == 0 {
             return v_flex()
                 .flex_1()
@@ -134,7 +109,7 @@ impl WorkspaceView {
         }
 
         if self.auth.session.is_some() || self.browse.total_count > 0 {
-            return self.workspace_body(window, cx);
+            return self.render_scrollable_workspace(cx);
         }
 
         v_flex()
@@ -161,11 +136,12 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_content_list(window);
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
-            .child(self.body(window, cx))
+            .child(self.body(cx))
     }
 }

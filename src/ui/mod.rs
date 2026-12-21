@@ -17,9 +17,11 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
-    Window,
+    AppContext as _, Context, Entity, ListAlignment, ListState, Subscription, Task,
+    UniformListScrollHandle, Window, px,
 };
+
+use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 
 use crate::auth::{LoginView, StoredSession, clear_session, load_session, save_session};
 use crate::db::{BookmarkStore, FilterState, IllustCard, SortOrder, TagRow};
@@ -28,6 +30,8 @@ use crate::sync::{SyncConfig, SyncProgress, run_bookmark_sync};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
 const TAG_SEARCH_DEBOUNCE: Duration = Duration::from_millis(110);
+/// Symmetric `px_4` left + right padding (16px each) matching the header controls.
+const GRID_HORIZONTAL_PADDING_PX: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Generation(pub u64);
@@ -103,7 +107,9 @@ pub struct WorkspaceView {
     tag_search_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
     tag_list_scroll: UniformListScrollHandle,
-    grid_scroll: UniformListScrollHandle,
+    content_scroll: ListState,
+    synced_grid_rows: usize,
+    last_tile_px: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,7 +149,9 @@ impl WorkspaceView {
             tag_search_input,
             sort_select,
             tag_list_scroll: UniformListScrollHandle::new(),
-            grid_scroll: UniformListScrollHandle::new(),
+            content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
+            synced_grid_rows: 0,
+            last_tile_px: 180.0,
             _subscriptions: vec![search_sub, tag_search_sub, sort_sub],
         }
     }
@@ -228,8 +236,22 @@ impl WorkspaceView {
         }
     }
 
+    pub(super) fn sync_content_list(&mut self, window: &Window) {
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let available_width = (viewport_width - GRID_HORIZONTAL_PADDING_PX).max(0.0);
+        let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
+        let row_count = grid_row_count(self.browse.illusts.len());
+        let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
+
+        if row_count != self.synced_grid_rows || tile_changed {
+            let old_end = 1_usize.saturating_add(self.synced_grid_rows);
+            self.content_scroll.splice(1..old_end, row_count);
+            self.synced_grid_rows = row_count;
+            self.last_tile_px = tile_px;
+        }
+    }
+
     pub(super) fn on_filter_changed(&mut self, cx: &mut Context<Self>) {
-        self.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.schedule_query(cx);
         cx.notify();
     }

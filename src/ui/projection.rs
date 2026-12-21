@@ -23,13 +23,13 @@ pub fn row_slice_range(row_index: usize, item_count: usize) -> Range<usize> {
 }
 
 /// Computes the exact square tile side length (in logical pixels) so 6 tiles plus
-/// 5 gaps fit cleanly inside `available_width_px`.
+/// 5 gaps span the full `available_width_px` edge-to-edge without right-edge slack.
 #[must_use]
 pub fn compute_tile_px(available_width_px: f32, gap_px: f32) -> f32 {
     // 6 columns => 5 inter-column gaps.
     let total_gaps = gap_px * 5.0;
     let usable = (available_width_px - total_gaps).max(0.0);
-    (usable / 6.0).floor().max(MIN_TILE_PX)
+    (usable / 6.0).max(MIN_TILE_PX)
 }
 
 #[cfg(test)]
@@ -55,8 +55,10 @@ mod tests {
 
     #[test]
     fn computes_responsive_square_tile_size_with_minimum_bound() {
-        // (1260 - 60) / 6 = 200
+        // (1260 - 60) / 6 = 200.0
         assert!((compute_tile_px(1260.0, GRID_GAP_PX) - 200.0).abs() < f32::EPSILON);
+        // Non-divisible width retains subpixel precision so 6 flex columns match square height
+        assert!((compute_tile_px(1263.0, GRID_GAP_PX) - 200.5).abs() < f32::EPSILON);
         // Narrow viewport clamps to minimum tile size
         assert!((compute_tile_px(100.0, GRID_GAP_PX) - 72.0).abs() < f32::EPSILON);
     }

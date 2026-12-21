@@ -1,9 +1,9 @@
-//! 6-wide virtualized illustration grid with square rounded artwork cards.
-use std::ops::Range;
-
+//! Scrollable workspace content list combining the top search/filter/tag controls
+//! (item 0) with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme,
+    alert::Alert,
     button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
@@ -11,29 +11,27 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage,
-    Window, div, img, px, uniform_list,
+    Window, div, img, list, px,
 };
 
 use super::WorkspaceView;
-use super::projection::{
-    GRID_COLUMNS, GRID_GAP_PX, compute_tile_px, grid_row_count, row_slice_range,
-};
+use super::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 use crate::db::IllustCard;
-
-/// Horizontal padding (`p_4` left + right = 32px) plus vertical scrollbar gutter (16px).
-const GRID_CHROME_WIDTH_PX: f32 = 48.0;
 
 impl WorkspaceView {
     fn render_illust_card(illust: &IllustCard, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let image_url = SharedString::from(illust.square_medium_url.clone());
+        let radius = cx.theme().radius;
 
         div()
             .relative()
-            .size(px(tile_px))
-            .flex_shrink_0()
-            .rounded_lg()
+            .flex_1()
+            .min_w_0()
+            .h(px(tile_px))
+            .rounded(radius)
             .overflow_hidden()
             .bg(cx.theme().muted)
             .child(
@@ -50,6 +48,7 @@ impl WorkspaceView {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded(radius)
                     .object_fit(ObjectFit::Cover),
             )
             .into_any_element()
@@ -58,7 +57,11 @@ impl WorkspaceView {
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let range = row_slice_range(row_index, self.browse.illusts.len());
         let rendered_count = range.len();
-        let mut row = h_flex().w_full().gap(px(GRID_GAP_PX)).pb(px(GRID_GAP_PX));
+        let mut row = h_flex()
+            .w_full()
+            .px_4()
+            .gap(px(GRID_GAP_PX))
+            .pb(px(GRID_GAP_PX));
 
         if let Some(slice) = self.browse.illusts.get(range) {
             for illust in slice {
@@ -68,85 +71,120 @@ impl WorkspaceView {
 
         let trailing_spacers = GRID_COLUMNS.saturating_sub(rendered_count);
         for _ in 0..trailing_spacers {
-            row = row.child(div().size(px(tile_px)).flex_shrink_0());
+            row = row.child(div().flex_1().min_w_0().h(px(tile_px)));
         }
 
         row.into_any_element()
     }
 
-    pub(super) fn render_illust_grid(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let total = self.browse.illusts.len();
-        if total == 0 {
+    fn render_controls_header(&self, cx: &Context<Self>) -> AnyElement {
+        let banner_error = self
+            .auth
+            .status
+            .as_ref()
+            .or(self.sync.status.as_ref())
+            .or(self.browse.status.as_ref())
+            .cloned();
+
+        let empty_section = if self.browse.illusts.is_empty() {
             if self.sync.syncing {
-                return v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Syncing your Pixiv bookmarks… ({} fetched)",
-                                self.sync.fetched_count
-                            )),
-                    )
-                    .into_any_element();
+                Some(
+                    v_flex()
+                        .w_full()
+                        .py_12()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(Spinner::new().color(cx.theme().primary))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "Syncing your Pixiv bookmarks… ({} fetched)",
+                                    self.sync.fetched_count
+                                )),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                Some(
+                    v_flex()
+                        .w_full()
+                        .py_12()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            Empty::new().header(
+                                EmptyHeader::new()
+                                    .title(
+                                        EmptyTitle::new().child("No bookmarks match your filters"),
+                                    )
+                                    .description(EmptyDescription::new().child(
+                                        "Adjust your search, checkboxes, or tag filters to see results.",
+                                    )),
+                            ),
+                        )
+                        .child(
+                            Button::new("reset-filters")
+                                .primary()
+                                .label("Reset filters")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reset_filters(window, cx);
+                                })),
+                        )
+                        .into_any_element(),
+                )
             }
+        } else {
+            None
+        };
 
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No bookmarks match your filters"))
-                            .description(EmptyDescription::new().child(
-                                "Adjust your search, checkboxes, or tag filters to see results.",
-                            )),
-                    ),
-                )
-                .child(
-                    Button::new("reset-filters")
-                        .primary()
-                        .label("Reset filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reset_filters(window, cx);
-                        })),
-                )
-                .into_any_element();
-        }
+        v_flex()
+            .w_full()
+            .px_4()
+            .pt_4()
+            .pb_3()
+            .gap_3()
+            .when_some(banner_error, |col, status| {
+                col.child(Alert::error("workspace-status", status))
+            })
+            .child(self.render_toolbar(cx))
+            .child(self.render_filter_checkboxes(cx))
+            .child(self.render_tag_panel(cx))
+            .when_some(empty_section, ParentElement::child)
+            .into_any_element()
+    }
 
-        let viewport_width: f32 = window.viewport_size().width.into();
-        let available_width = (viewport_width - GRID_CHROME_WIDTH_PX).max(0.0);
-        let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
-        let row_count = grid_row_count(total);
+    fn render_content_item(
+        &self,
+        index: usize,
+        _window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(row_index) = index.checked_sub(1) else {
+            return self.render_controls_header(cx);
+        };
+        self.render_grid_row(row_index, self.last_tile_px, cx)
+    }
 
+    pub(super) fn render_scrollable_workspace(&self, cx: &Context<Self>) -> AnyElement {
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .child(
-                uniform_list(
-                    "illust-grid",
-                    row_count,
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        range
-                            .map(|row_index| this.render_grid_row(row_index, tile_px, cx))
-                            .collect::<Vec<_>>()
+                list(
+                    self.content_scroll.clone(),
+                    cx.processor(|this, index, window, cx| {
+                        this.render_content_item(index, window, cx)
                     }),
                 )
-                .track_scroll(&self.grid_scroll)
                 .size_full(),
             )
-            .child(Scrollbar::vertical(&self.grid_scroll))
+            .child(Scrollbar::vertical(&self.content_scroll))
             .into_any_element()
     }
 }
