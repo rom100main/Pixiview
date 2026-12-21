@@ -6,7 +6,6 @@ use gpui_kit::component::{
     alert::Alert,
     avatar::Avatar,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     spinner::Spinner,
     v_flex,
@@ -75,7 +74,7 @@ impl WorkspaceView {
         )
     }
 
-    fn workspace_body(&self, cx: &Context<Self>) -> AnyElement {
+    fn workspace_body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let banner_error = self
             .auth
             .status
@@ -83,46 +82,6 @@ impl WorkspaceView {
             .or(self.sync.status.as_ref())
             .or(self.browse.status.as_ref())
             .cloned();
-
-        let grid_placeholder = if self.browse.total_count == 0 && !self.sync.syncing {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No bookmarks match your filters"))
-                            .description(EmptyDescription::new().child(
-                                "Adjust your search, checkboxes, or tag filters to see results.",
-                            )),
-                    ),
-                )
-                .child(
-                    Button::new("reset-filters")
-                        .primary()
-                        .label("Reset filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reset_filters(window, cx);
-                        })),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{} illustrations ready for the 6-wide grid",
-                    self.browse.total_count
-                ))
-                .into_any_element()
-        };
 
         v_flex()
             .flex_1()
@@ -136,11 +95,11 @@ impl WorkspaceView {
             .child(self.render_toolbar(cx))
             .child(self.render_filter_checkboxes(cx))
             .child(self.render_tag_panel(cx))
-            .child(grid_placeholder)
+            .child(self.render_illust_grid(window, cx))
             .into_any_element()
     }
 
-    fn body(&self, cx: &Context<Self>) -> AnyElement {
+    fn body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         if self.auth.restoring && self.browse.total_count == 0 {
             return v_flex()
                 .flex_1()
@@ -175,7 +134,7 @@ impl WorkspaceView {
         }
 
         if self.auth.session.is_some() || self.browse.total_count > 0 {
-            return self.workspace_body(cx);
+            return self.workspace_body(window, cx);
         }
 
         v_flex()
@@ -201,12 +160,12 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
-            .child(self.body(cx))
+            .child(self.body(window, cx))
     }
 }

@@ -150,7 +150,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if any SQL statement fails (transaction is rolled back).
-    #[allow(dead_code)]
     pub async fn upsert_bookmarks(&self, items: &[UpsertBookmark]) -> Result<(), DbError> {
         if items.is_empty() {
             return Ok(());
@@ -179,7 +178,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if query execution fails.
-    #[allow(dead_code)]
     pub async fn query_workspace(
         &self,
         filter: &FilterState,
@@ -192,7 +190,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if query execution fails.
-    #[allow(dead_code)]
     pub async fn existing_illust_ids(
         &self,
         bookmark_private: bool,
@@ -221,7 +218,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if query execution fails.
-    #[allow(dead_code)]
     pub async fn get_sync_state(&self, key: &str) -> Result<Option<String>, DbError> {
         let conn = self.connect()?;
         let mut rows = conn
@@ -245,7 +241,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if execution fails.
-    #[allow(dead_code)]
     pub async fn set_sync_state(&self, key: &str, value: &str) -> Result<(), DbError> {
         let conn = self.connect()?;
         conn.execute(
@@ -262,7 +257,6 @@ impl BookmarkStore {
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if clearing fails.
-    #[allow(dead_code)]
     pub async fn clear_all_bookmarks(&self) -> Result<(), DbError> {
         let conn = self.connect()?;
         conn.execute("BEGIN IMMEDIATE", ())

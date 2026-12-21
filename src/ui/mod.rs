@@ -1,5 +1,7 @@
 //! Desktop UI workspace composed of isolated GPUI entities and pure modules.
 mod filters;
+mod grid;
+mod projection;
 mod shell;
 mod tag_panel;
 mod toolbar;
@@ -15,7 +17,8 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, Subscription, Task, UniformListScrollHandle, Window,
+    AppContext as _, Context, Entity, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
+    Window,
 };
 
 use crate::auth::{LoginView, StoredSession, clear_session, load_session, save_session};
@@ -63,7 +66,6 @@ struct SyncState {
 
 struct BrowseState {
     filter: FilterState,
-    #[allow(dead_code)]
     illusts: Arc<[IllustCard]>,
     tags: Arc<[TagRow]>,
     total_count: usize,
@@ -101,6 +103,7 @@ pub struct WorkspaceView {
     tag_search_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
     tag_list_scroll: UniformListScrollHandle,
+    grid_scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,6 +143,7 @@ impl WorkspaceView {
             tag_search_input,
             sort_select,
             tag_list_scroll: UniformListScrollHandle::new(),
+            grid_scroll: UniformListScrollHandle::new(),
             _subscriptions: vec![search_sub, tag_search_sub, sort_sub],
         }
     }
@@ -225,6 +229,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.schedule_query(cx);
         cx.notify();
     }

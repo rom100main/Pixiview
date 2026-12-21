@@ -141,7 +141,6 @@ impl FilterState {
 }
 
 /// Artist record normalized for database persistence.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpsertUser {
     pub id: i64,
@@ -152,7 +151,6 @@ pub struct UpsertUser {
 }
 
 /// Tag record normalized for database persistence.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpsertTag {
     pub name: String,
@@ -160,7 +158,6 @@ pub struct UpsertTag {
 }
 
 /// Complete illustration bookmark payload for transactional upsert into Turso.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpsertBookmark {
     pub id: i64,
@@ -212,7 +209,6 @@ pub struct TagRow {
 }
 
 /// Combined query output keeping the grid and tag panel synchronized.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceQueryResult {
     pub illusts: Vec<IllustCard>,
