@@ -14,6 +14,9 @@ pub use types::{
     UpsertUser,
 };
 
+const TAG_SOURCE_ILLUST: &str = "illust";
+const TAG_SOURCE_BOOKMARK: &str = "bookmark";
+
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS users (
         id                INTEGER PRIMARY KEY NOT NULL,
@@ -66,7 +69,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS illust_tags (
         illust_id INTEGER NOT NULL REFERENCES illusts(id) ON DELETE CASCADE,
         tag_id    INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-        PRIMARY KEY (illust_id, tag_id)
+        source    TEXT NOT NULL DEFAULT 'illust',
+        PRIMARY KEY (illust_id, tag_id, source)
     )",
     "CREATE INDEX IF NOT EXISTS idx_illust_tags_tag_id ON illust_tags (tag_id, illust_id)",
     "CREATE TABLE IF NOT EXISTS sync_state (
@@ -280,6 +284,38 @@ impl BookmarkStore {
             .map_err(|error| DbError::Query(error.to_string()))?;
         Ok(())
     }
+
+    /// Replaces all user-added bookmark tag links for the given `bookmark_private` visibility.
+    ///
+    /// Preserves illustration-owned tags (`source = 'illust'`) and links each custom tag
+    /// (`source = 'bookmark'`) only to illustrations present in `illusts`.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if the transaction fails.
+    pub async fn replace_user_bookmark_tags(
+        &self,
+        bookmark_private: bool,
+        assignments: &[(String, Vec<i64>)],
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let result = replace_user_bookmark_tags_inner(&conn, bookmark_private, assignments).await;
+        match result {
+            Ok(()) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(error)
+            }
+        }
+    }
 }
 
 async fn upsert_bookmarks_inner(
@@ -374,51 +410,103 @@ async fn upsert_bookmarks_inner(
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
 
-        conn.execute("DELETE FROM illust_tags WHERE illust_id = ?1", [item.id])
-            .await
-            .map_err(|error| DbError::Query(error.to_string()))?;
+        conn.execute(
+            "DELETE FROM illust_tags WHERE illust_id = ?1 AND source = ?2",
+            (item.id, TAG_SOURCE_ILLUST),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
 
-        upsert_item_tags(conn, item.id, &item.tags).await?;
+        upsert_item_tags(conn, item.id, &item.tags, TAG_SOURCE_ILLUST).await?;
     }
     Ok(())
+}
+
+async fn replace_user_bookmark_tags_inner(
+    conn: &Connection,
+    bookmark_private: bool,
+    assignments: &[(String, Vec<i64>)],
+) -> Result<(), DbError> {
+    let flag = i64::from(bookmark_private);
+    conn.execute(
+        "DELETE FROM illust_tags \
+         WHERE source = ?1 \
+           AND illust_id IN (SELECT id FROM illusts WHERE bookmark_private = ?2)",
+        (TAG_SOURCE_BOOKMARK, flag),
+    )
+    .await
+    .map_err(|error| DbError::Query(error.to_string()))?;
+
+    for (tag_name, illust_ids) in assignments {
+        let trimmed = tag_name.trim();
+        if trimmed.is_empty() || illust_ids.is_empty() {
+            continue;
+        }
+        let Some(tag_id) = ensure_tag_id(conn, trimmed, None).await? else {
+            continue;
+        };
+        for &illust_id in illust_ids {
+            conn.execute(
+                "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id, source) \
+                 SELECT id, ?2, ?3 FROM illusts WHERE id = ?1",
+                (illust_id, tag_id, TAG_SOURCE_BOOKMARK),
+            )
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_tag_id(
+    conn: &Connection,
+    name: &str,
+    translated_name: Option<&str>,
+) -> Result<Option<i64>, DbError> {
+    conn.execute(
+        "INSERT INTO tags (name, translated_name) VALUES (?1, ?2) \
+         ON CONFLICT(name) DO UPDATE SET \
+            translated_name = COALESCE(excluded.translated_name, tags.translated_name)",
+        (name, translated_name),
+    )
+    .await
+    .map_err(|error| DbError::Query(error.to_string()))?;
+
+    let mut rows = conn
+        .query("SELECT id FROM tags WHERE name = ?1", [name])
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+    let Some(row) = rows
+        .next()
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let tag_id: i64 = row
+        .get(0)
+        .map_err(|error| DbError::Query(error.to_string()))?;
+    Ok(Some(tag_id))
 }
 
 async fn upsert_item_tags(
     conn: &Connection,
     illust_id: i64,
     tags: &[UpsertTag],
+    source: &str,
 ) -> Result<(), DbError> {
     for tag in tags {
         if tag.name.trim().is_empty() {
             continue;
         }
-        conn.execute(
-            "INSERT INTO tags (name, translated_name) VALUES (?1, ?2) \
-             ON CONFLICT(name) DO UPDATE SET \
-                translated_name = COALESCE(excluded.translated_name, tags.translated_name)",
-            (tag.name.as_str(), tag.translated_name.as_deref()),
-        )
-        .await
-        .map_err(|error| DbError::Query(error.to_string()))?;
-
-        let mut rows = conn
-            .query("SELECT id FROM tags WHERE name = ?1", [tag.name.as_str()])
-            .await
-            .map_err(|error| DbError::Query(error.to_string()))?;
-        let Some(row) = rows
-            .next()
-            .await
-            .map_err(|error| DbError::Query(error.to_string()))?
+        let Some(tag_id) =
+            ensure_tag_id(conn, tag.name.as_str(), tag.translated_name.as_deref()).await?
         else {
             continue;
         };
-        let tag_id: i64 = row
-            .get(0)
-            .map_err(|error| DbError::Query(error.to_string()))?;
-
         conn.execute(
-            "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id) VALUES (?1, ?2)",
-            (illust_id, tag_id),
+            "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id, source) VALUES (?1, ?2, ?3)",
+            (illust_id, tag_id, source),
         )
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
@@ -814,6 +902,65 @@ mod tests {
                 .unwrap_or_else(|_| std::process::abort())
                 .len(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn user_bookmark_tags_merge_without_double_counting_and_survive_reupsert() {
+        let store = seeded_store().await;
+        // Add custom user tag "wallpaper" to 101 & 102, and overlapping illust tag "風景" to 101
+        store
+            .replace_user_bookmark_tags(
+                false,
+                &[
+                    ("wallpaper".to_owned(), vec![101, 102]),
+                    ("風景".to_owned(), vec![101]),
+                ],
+            )
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+
+        // Re-upserting illust 101 should NOT erase its user-added "wallpaper" tag
+        let reupserted = make_bookmark(
+            101,
+            1,
+            "Hana",
+            "Blue Horizon",
+            "Ocean breeze at dusk",
+            "2023-01-10T00:00:00+09:00",
+            550,
+            5000,
+            false,
+            1,
+            0,
+            &[("風景", Some("scenery"))],
+        );
+        store
+            .upsert_bookmarks(&[reupserted])
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+
+        let mut filter = FilterState::default();
+        let res = store
+            .query_workspace(&filter)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        // "風景" count must still be 2 (not 3!) thanks to COUNT(DISTINCT it.illust_id)
+        let scenery = res.tags.iter().find(|t| t.name == "風景");
+        assert_eq!(scenery.map(|t| t.count), Some(2));
+        // Custom user bookmark tag "wallpaper" appears with count 2
+        let wallpaper = res.tags.iter().find(|t| t.name == "wallpaper");
+        assert_eq!(wallpaper.map(|t| t.count), Some(2));
+
+        // Filtering by custom user bookmark tag returns [101, 102]
+        filter.toggle_include_tag("wallpaper");
+        let filtered = store
+            .query_workspace(&filter)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(
+            filtered.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![101, 102]
         );
     }
 }

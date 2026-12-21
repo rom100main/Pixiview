@@ -1,5 +1,5 @@
 //! Resilient Pixiv bookmark synchronization coordinator for `public` and `private`
-//! bookmark streams into the local embedded Turso database.
+//! bookmark streams and user-added bookmark tags into the local embedded Turso database.
 mod order;
 
 use std::collections::HashSet;
@@ -11,8 +11,8 @@ use futures::channel::mpsc;
 use self::order::PageOrderTracker;
 use crate::db::{BookmarkStore, UpsertBookmark, UpsertTag, UpsertUser};
 use crate::pixiv::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PixivClient, PixivIllust,
-    RefreshToken, sleep_abortable,
+    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, BookmarkTagsPage,
+    PixivClient, PixivIllust, RefreshToken, sleep_abortable,
 };
 
 const OWNER_USER_ID_KEY: &str = "owner_user_id";
@@ -56,8 +56,17 @@ pub trait BookmarkApi: Send + Sync {
         access_token: &AccessToken,
         user_id: i64,
         restrict: BookmarkRestrict,
+        tag: Option<&str>,
         next_url: Option<&str>,
     ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send;
+
+    fn fetch_bookmark_tags_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send;
 
     fn refresh_auth(
         &self,
@@ -71,9 +80,20 @@ impl BookmarkApi for PixivClient {
         access_token: &AccessToken,
         user_id: i64,
         restrict: BookmarkRestrict,
+        tag: Option<&str>,
         next_url: Option<&str>,
     ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send {
-        self.bookmarks_page(access_token, user_id, restrict, next_url)
+        self.bookmarks_page(access_token, user_id, restrict, tag, next_url)
+    }
+
+    fn fetch_bookmark_tags_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send {
+        self.bookmark_tags_page(access_token, user_id, restrict, next_url)
     }
 
     fn refresh_auth(
@@ -164,35 +184,36 @@ async fn ensure_owner_matches(store: &BookmarkStore, user_id: i64) -> Result<(),
         .map_err(|error| error.to_string())
 }
 
-async fn fetch_page_with_retry<A: BookmarkApi>(
+async fn run_with_auth_and_rate_limit<A, T, F, Fut>(
     api: &A,
     session: &mut AuthSession,
-    restrict: BookmarkRestrict,
-    next_url: Option<&str>,
     config: SyncConfig,
     progress_tx: &mpsc::UnboundedSender<SyncProgress>,
-) -> Result<BookmarkPage, ApiError> {
-    let mut refreshed_for_page = false;
+    mut request: F,
+) -> Result<T, ApiError>
+where
+    A: BookmarkApi,
+    F: FnMut(AccessToken, i64) -> Fut,
+    Fut: Future<Output = Result<T, ApiError>>,
+{
+    let mut refreshed_for_call = false;
     let mut rate_limit_attempt: usize = 0;
 
     loop {
-        if session.needs_refresh() && !refreshed_for_page {
+        if session.needs_refresh() && !refreshed_for_call {
             let new_session = api.refresh_auth(&session.refresh_token).await?;
             *session = new_session.clone();
             let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
-            refreshed_for_page = true;
+            refreshed_for_call = true;
         }
 
-        match api
-            .fetch_bookmarks_page(&session.access_token, session.user.id, restrict, next_url)
-            .await
-        {
-            Ok(page) => return Ok(page),
-            Err(ApiError::Unauthorized) if !refreshed_for_page => {
+        match request(session.access_token.clone(), session.user.id).await {
+            Ok(value) => return Ok(value),
+            Err(ApiError::Unauthorized) if !refreshed_for_call => {
                 let new_session = api.refresh_auth(&session.refresh_token).await?;
                 *session = new_session.clone();
                 let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
-                refreshed_for_page = true;
+                refreshed_for_call = true;
             }
             Err(ApiError::RateLimited { retry_after })
                 if rate_limit_attempt < config.max_rate_limit_retries =>
@@ -233,13 +254,20 @@ async fn sync_stream<A: BookmarkApi>(
     let mut consecutive_duplicate_pages: usize = 0;
 
     loop {
-        let page = fetch_page_with_retry(
+        let next_cursor = next_url.clone();
+        let page = run_with_auth_and_rate_limit(
             ctx.api,
             session,
-            restrict,
-            next_url.as_deref(),
             ctx.config,
             ctx.progress_tx,
+            |token, user_id| {
+                let cursor = next_cursor.clone();
+                async move {
+                    ctx.api
+                        .fetch_bookmarks_page(&token, user_id, restrict, None, cursor.as_deref())
+                        .await
+                }
+            },
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -296,8 +324,110 @@ async fn sync_stream<A: BookmarkApi>(
     Ok(())
 }
 
-/// Synchronizes all `public` and `private` Pixiv bookmarks into `store`,
-/// emitting incremental [`SyncProgress`] notifications.
+async fn sync_user_bookmark_tags<A: BookmarkApi>(
+    ctx: &SyncContext<'_, A>,
+    session: &mut AuthSession,
+    restrict: BookmarkRestrict,
+    totals: &SyncTotals,
+) -> Result<(), String> {
+    let mut tag_names = Vec::new();
+    let mut next_tags_url: Option<String> = None;
+
+    loop {
+        let cursor_opt = next_tags_url.clone();
+        let page = run_with_auth_and_rate_limit(
+            ctx.api,
+            session,
+            ctx.config,
+            ctx.progress_tx,
+            |token, user_id| {
+                let cursor = cursor_opt.clone();
+                async move {
+                    ctx.api
+                        .fetch_bookmark_tags_page(&token, user_id, restrict, cursor.as_deref())
+                        .await
+                }
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+
+        for bookmark_tag in page.bookmark_tags {
+            let trimmed = bookmark_tag.name.trim();
+            if !trimmed.is_empty() && bookmark_tag.count > 0 {
+                tag_names.push(trimmed.to_owned());
+            }
+        }
+
+        next_tags_url = page.next_url.filter(|url| !url.trim().is_empty());
+        if next_tags_url.is_none() {
+            break;
+        }
+        sleep_abortable(ctx.config.page_delay).await;
+    }
+
+    let mut assignments = Vec::with_capacity(tag_names.len());
+    for tag_name in tag_names {
+        let mut illust_ids = Vec::new();
+        let mut next_illust_url: Option<String> = None;
+        loop {
+            let cursor_opt = next_illust_url.clone();
+            let tag_clone = tag_name.clone();
+            let page = run_with_auth_and_rate_limit(
+                ctx.api,
+                session,
+                ctx.config,
+                ctx.progress_tx,
+                |token, user_id| {
+                    let cursor = cursor_opt.clone();
+                    let tag_arg = tag_clone.clone();
+                    async move {
+                        ctx.api
+                            .fetch_bookmarks_page(
+                                &token,
+                                user_id,
+                                restrict,
+                                Some(tag_arg.as_str()),
+                                cursor.as_deref(),
+                            )
+                            .await
+                    }
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+
+            if page.illusts.is_empty() {
+                break;
+            }
+            illust_ids.extend(page.illusts.into_iter().map(|illust| illust.id));
+
+            next_illust_url = page.next_url.filter(|url| !url.trim().is_empty());
+            if next_illust_url.is_none() {
+                break;
+            }
+            sleep_abortable(ctx.config.page_delay).await;
+        }
+        if !illust_ids.is_empty() {
+            assignments.push((tag_name, illust_ids));
+        }
+        sleep_abortable(ctx.config.page_delay).await;
+    }
+
+    ctx.store
+        .replace_user_bookmark_tags(restrict.is_private(), &assignments)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
+        fetched: totals.fetched,
+        new_count: totals.new_count,
+    });
+    Ok(())
+}
+
+/// Synchronizes all `public` and `private` Pixiv bookmarks and user-added bookmark tags
+/// into `store`, emitting incremental [`SyncProgress`] notifications.
 pub async fn run_bookmark_sync<A: BookmarkApi>(
     api: &A,
     store: &BookmarkStore,
@@ -329,32 +459,23 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
         progress_tx: &progress_tx,
     };
 
-    if let Err(error) = sync_stream(
-        &ctx,
-        &mut session,
-        BookmarkRestrict::Public,
-        incremental,
-        &mut totals,
-    )
-    .await
+    for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
+        .into_iter()
+        .enumerate()
     {
-        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-        return;
-    }
-
-    sleep_abortable(config.stream_delay).await;
-
-    if let Err(error) = sync_stream(
-        &ctx,
-        &mut session,
-        BookmarkRestrict::Private,
-        incremental,
-        &mut totals,
-    )
-    .await
-    {
-        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-        return;
+        if idx > 0 {
+            sleep_abortable(config.stream_delay).await;
+        }
+        if let Err(error) =
+            sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
+        {
+            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+            return;
+        }
+        if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await {
+            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+            return;
+        }
     }
 
     if !full_done {
@@ -370,7 +491,7 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
 #[cfg(test)]
 #[allow(clippy::significant_drop_tightening)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -379,11 +500,19 @@ mod tests {
 
     use super::*;
     use crate::db::FilterState;
-    use crate::pixiv::{PixivAccount, PixivImageUrls, PixivTag, PixivUser, PixivUserProfileImages};
+    use crate::pixiv::{
+        PixivAccount, PixivBookmarkTag, PixivImageUrls, PixivTag, PixivUser, PixivUserProfileImages,
+    };
+
+    type PageQueue = VecDeque<Result<BookmarkPage, ApiError>>;
+    type TaggedPagesMap = HashMap<(bool, String), PageQueue>;
 
     struct MockApi {
-        public_pages: Mutex<VecDeque<Result<BookmarkPage, ApiError>>>,
-        private_pages: Mutex<VecDeque<Result<BookmarkPage, ApiError>>>,
+        public_pages: Mutex<PageQueue>,
+        private_pages: Mutex<PageQueue>,
+        public_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
+        private_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
+        tagged_pages: Mutex<TaggedPagesMap>,
         refresh_count: Mutex<usize>,
     }
 
@@ -395,8 +524,42 @@ mod tests {
             Self {
                 public_pages: Mutex::new(VecDeque::from(public_pages)),
                 private_pages: Mutex::new(VecDeque::from(private_pages)),
+                public_tags: Mutex::new(VecDeque::new()),
+                private_tags: Mutex::new(VecDeque::new()),
+                tagged_pages: Mutex::new(HashMap::new()),
                 refresh_count: Mutex::new(0),
             }
+        }
+
+        fn with_user_bookmark_tags(
+            self,
+            is_private: bool,
+            tags: Vec<PixivBookmarkTag>,
+            tagged_illusts: Vec<(&str, Vec<PixivIllust>)>,
+        ) -> Self {
+            let target = if is_private {
+                &self.private_tags
+            } else {
+                &self.public_tags
+            };
+            if let Ok(mut guard) = target.lock() {
+                guard.push_back(Ok(BookmarkTagsPage {
+                    bookmark_tags: tags,
+                    next_url: None,
+                }));
+            }
+            if let Ok(mut map) = self.tagged_pages.lock() {
+                for (tag_name, illusts) in tagged_illusts {
+                    map.insert(
+                        (is_private, tag_name.to_owned()),
+                        VecDeque::from(vec![Ok(BookmarkPage {
+                            illusts,
+                            next_url: None,
+                        })]),
+                    );
+                }
+            }
+            self
         }
     }
 
@@ -406,8 +569,22 @@ mod tests {
             _access_token: &AccessToken,
             _user_id: i64,
             restrict: BookmarkRestrict,
+            tag: Option<&str>,
             _next_url: Option<&str>,
         ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send {
+            if let Some(tag_name) = tag {
+                let next = self
+                    .tagged_pages
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| {
+                        map.get_mut(&(restrict.is_private(), tag_name.to_owned()))
+                            .and_then(VecDeque::pop_front)
+                    })
+                    .unwrap_or_else(|| Ok(BookmarkPage::default()));
+                return std::future::ready(next);
+            }
+
             let queue = match restrict {
                 BookmarkRestrict::Public => &self.public_pages,
                 BookmarkRestrict::Private => &self.private_pages,
@@ -416,12 +593,26 @@ mod tests {
                 .lock()
                 .ok()
                 .and_then(|mut guard| guard.pop_front())
-                .unwrap_or_else(|| {
-                    Ok(BookmarkPage {
-                        illusts: Vec::new(),
-                        next_url: None,
-                    })
-                });
+                .unwrap_or_else(|| Ok(BookmarkPage::default()));
+            std::future::ready(next)
+        }
+
+        fn fetch_bookmark_tags_page(
+            &self,
+            _access_token: &AccessToken,
+            _user_id: i64,
+            restrict: BookmarkRestrict,
+            _next_url: Option<&str>,
+        ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send {
+            let queue = match restrict {
+                BookmarkRestrict::Public => &self.public_tags,
+                BookmarkRestrict::Private => &self.private_tags,
+            };
+            let next = queue
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.pop_front())
+                .unwrap_or_else(|| Ok(BookmarkTagsPage::default()));
             std::future::ready(next)
         }
 
@@ -500,7 +691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_sync_fetches_public_and_private_and_retries_401_and_429() {
+    async fn full_sync_fetches_public_private_user_bookmark_tags_and_retries() {
         let store = BookmarkStore::open_in_memory()
             .await
             .unwrap_or_else(|_| std::process::abort());
@@ -526,6 +717,14 @@ mod tests {
                 illusts: vec![test_illust(20, "Private Item")],
                 next_url: None,
             })],
+        )
+        .with_user_bookmark_tags(
+            false,
+            vec![PixivBookmarkTag {
+                name: "my-wallpapers".to_owned(),
+                count: 1,
+            }],
+            vec![("my-wallpapers", vec![test_illust(10, "First Public")])],
         );
 
         let (tx, rx) = mpsc::unbounded();
@@ -553,16 +752,31 @@ mod tests {
             Some("1".to_owned())
         );
 
-        let all = FilterState {
+        let mut filter = FilterState {
             show_public: true,
             show_private: true,
             ..FilterState::default()
         };
         let res = store
-            .query_workspace(&all)
+            .query_workspace(&filter)
             .await
             .unwrap_or_else(|_| std::process::abort());
         assert_eq!(res.total_count, 3);
+        assert!(
+            res.tags
+                .iter()
+                .any(|tag| tag.name == "my-wallpapers" && tag.count == 1)
+        );
+
+        filter.toggle_include_tag("my-wallpapers");
+        let by_user_tag = store
+            .query_workspace(&filter)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(
+            by_user_tag.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![10]
+        );
     }
 
     #[tokio::test]
@@ -571,7 +785,6 @@ mod tests {
             .await
             .unwrap_or_else(|_| std::process::abort());
 
-        // First full sync seeds IDs 1 and 2
         let initial_api = MockApi::new(
             vec![Ok(BookmarkPage {
                 illusts: vec![test_illust(1, "One"), test_illust(2, "Two")],
@@ -583,7 +796,6 @@ mod tests {
         run_bookmark_sync(&initial_api, &store, test_session(1), fast_config(), tx1).await;
         let _: Vec<_> = rx1.collect().await;
 
-        // Second (incremental) sync returns 2 duplicate pages + a 3rd page that should NEVER be fetched
         let inc_api = MockApi::new(
             vec![
                 Ok(BookmarkPage {

@@ -13,14 +13,17 @@ use serde::Deserialize;
 use url::{Host, Url};
 
 use super::types::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PixivAccount, RefreshToken,
-    TransportErrorKind, deserialize_i64_or_string, deserialize_null_default,
+    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, BookmarkTagsPage,
+    PixivAccount, RefreshToken, TransportErrorKind, deserialize_i64_or_string,
+    deserialize_null_default,
 };
 
 const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
 const API_HOST: &str = "app-api.pixiv.net";
 const BOOKMARKS_PATH: &str = "/v1/user/bookmarks/illust";
 const BOOKMARKS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmarks/illust";
+const BOOKMARK_TAGS_PATH: &str = "/v1/user/bookmark-tags/illust";
+const BOOKMARK_TAGS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmark-tags/illust";
 const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
 // Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
 const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
@@ -98,12 +101,7 @@ pub async fn sleep_abortable(duration: Duration) {
     }
 }
 
-/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
-/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
-///
-/// # Errors
-/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
-pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+fn validate_api_next_url(raw: &str, expected_path: &str) -> Result<Url, ApiError> {
     let url = Url::parse(raw).map_err(|_| ApiError::ProtocolViolation("invalid next_url"))?;
     let valid_host =
         matches!(url.host(), Some(Host::Domain(host)) if host.eq_ignore_ascii_case(API_HOST));
@@ -112,11 +110,29 @@ pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
-        || url.path() != BOOKMARKS_PATH
+        || url.path() != expected_path
     {
         return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
     }
     Ok(url)
+}
+
+/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
+/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+    validate_api_next_url(raw, BOOKMARKS_PATH)
+}
+
+/// Validates that a `next_url` returned by Pixiv's user bookmark tags API points strictly to
+/// `https://app-api.pixiv.net/v1/user/bookmark-tags/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmark_tags_next_url(raw: &str) -> Result<Url, ApiError> {
+    validate_api_next_url(raw, BOOKMARK_TAGS_PATH)
 }
 
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -304,30 +320,11 @@ impl PixivClient {
         self.post_oauth_form(params).await
     }
 
-    /// Fetches a single page of bookmarked illustrations for `user_id` and `restrict`,
-    /// or follows a validated Pixiv `next_url` pagination cursor.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
-    pub async fn bookmarks_page(
+    async fn get_authenticated_json<T: serde::de::DeserializeOwned>(
         &self,
         access_token: &AccessToken,
-        user_id: i64,
-        restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> Result<BookmarkPage, ApiError> {
-        let url = match next_url {
-            Some(raw) => validate_bookmarks_next_url(raw)?,
-            None => Url::parse_with_params(
-                BOOKMARKS_URL,
-                [
-                    ("user_id", user_id.to_string()),
-                    ("restrict", restrict.as_api_str().to_owned()),
-                ],
-            )
-            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?,
-        };
-
+        url: Url,
+    ) -> Result<T, ApiError> {
         let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
             .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
         let runtime = shared_tokio_runtime()?;
@@ -358,11 +355,68 @@ impl PixivClient {
 
         serde_json::from_str(&body).map_err(|_| ApiError::Decode)
     }
+
+    /// Fetches a single page of bookmarked illustrations for `user_id`, `restrict`, and optional
+    /// user bookmark `tag`, or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn bookmarks_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        tag: Option<&str>,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_bookmarks_next_url(raw)?
+        } else {
+            let mut params = vec![
+                ("user_id", user_id.to_string()),
+                ("restrict", restrict.as_api_str().to_owned()),
+            ];
+            if let Some(tag_name) = tag {
+                params.push(("tag", tag_name.to_owned()));
+            }
+            Url::parse_with_params(BOOKMARKS_URL, params)
+                .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
+        };
+
+        self.get_authenticated_json(access_token, url).await
+    }
+
+    /// Fetches a single page of user-added bookmark tags for `user_id` and `restrict`,
+    /// or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn bookmark_tags_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkTagsPage, ApiError> {
+        let url = match next_url {
+            Some(raw) => validate_bookmark_tags_next_url(raw)?,
+            None => Url::parse_with_params(
+                BOOKMARK_TAGS_URL,
+                [
+                    ("user_id", user_id.to_string()),
+                    ("restrict", restrict.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmark tags URL"))?,
+        };
+
+        self.get_authenticated_json(access_token, url).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_auth_session, validate_bookmarks_next_url};
+    use super::{parse_auth_session, validate_bookmark_tags_next_url, validate_bookmarks_next_url};
 
     #[test]
     fn parses_oauth_token_response_with_string_user_id() {
@@ -434,6 +488,18 @@ mod tests {
         assert!(
             validate_bookmarks_next_url(
                 "https://app-api.pixiv.net:8443/v1/user/bookmarks/illust?user_id=1"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_bookmark_tags_next_url(
+                "https://app-api.pixiv.net/v1/user/bookmark-tags/illust?user_id=1&restrict=public&offset=30"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_bookmark_tags_next_url(
+                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1"
             )
             .is_err()
         );

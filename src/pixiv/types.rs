@@ -181,6 +181,22 @@ pub struct BookmarkPage {
     pub next_url: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PixivBookmarkTag {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BookmarkTagsPage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub bookmark_tags: Vec<PixivBookmarkTag>,
+    #[serde(default)]
+    pub next_url: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportErrorKind {
     Offline,
@@ -278,7 +294,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessToken, BookmarkPage, RefreshToken};
+    use super::{AccessToken, BookmarkPage, BookmarkTagsPage, RefreshToken};
 
     #[test]
     fn tokens_redact_debug_output() {
@@ -339,6 +355,30 @@ mod tests {
         assert_eq!(page.illusts.len(), 1);
         assert_eq!(page.illusts.first().map(|i| i.id), Some(123_456));
         assert_eq!(page.illusts.first().map(|i| i.tags.len()), Some(2));
+        assert!(page.next_url.is_some());
+    }
+
+    #[test]
+    fn deserializes_pixiv_bookmark_tags_page_payload() {
+        let raw = r#"{
+            "bookmark_tags": [
+                { "name": "wallpaper", "count": 14 },
+                { "name": "fav-2026", "count": 3 }
+            ],
+            "next_url": "https://app-api.pixiv.net/v1/user/bookmark-tags/illust?user_id=1&restrict=public&offset=30"
+        }"#;
+        let page: Result<BookmarkTagsPage, _> = serde_json::from_str(raw);
+        assert!(page.is_ok());
+        let Ok(page) = page else {
+            return;
+        };
+        assert_eq!(page.bookmark_tags.len(), 2);
+        assert_eq!(
+            page.bookmark_tags
+                .first()
+                .map(|t| (t.name.as_str(), t.count)),
+            Some(("wallpaper", 14))
+        );
         assert!(page.next_url.is_some());
     }
 }
