@@ -4,6 +4,7 @@
 )]
 
 mod auth;
+mod db;
 mod pixiv;
 mod ui;
 
@@ -97,9 +98,17 @@ fn main() {
                 }
             };
 
+            let store = match pixiv::run_blocking_init(db::BookmarkStore::open_default()) {
+                Ok(store) => store,
+                Err(error) => {
+                    eprintln!("Could not initialize Pixiview bookmark database: {error}");
+                    return;
+                }
+            };
+
             let open = gpui_kit::open_window(options, cx, |window, cx| {
                 window.set_window_title("Pixiview");
-                let view = cx.new(|cx| ui::WorkspaceView::new(client, window, cx));
+                let view = cx.new(|cx| ui::WorkspaceView::new(client, store, window, cx));
                 view.update(cx, |view, cx| {
                     if !view.restore_saved_session(window, cx) {
                         view.start_login(window, cx);

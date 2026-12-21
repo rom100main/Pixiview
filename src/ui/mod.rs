@@ -5,6 +5,7 @@ use futures::StreamExt as _;
 use gpui_kit::{Context, Task, Window};
 
 use crate::auth::{LoginView, StoredSession, clear_session, load_session, save_session};
+use crate::db::BookmarkStore;
 use crate::pixiv::{AuthSession, PixivClient, RefreshToken};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,14 +37,22 @@ struct AuthState {
 /// Root desktop view for Pixiview.
 pub struct WorkspaceView {
     client: PixivClient,
+    #[allow(dead_code)]
+    store: BookmarkStore,
     auth: AuthState,
 }
 
 impl WorkspaceView {
     #[must_use]
-    pub fn new(client: PixivClient, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: PixivClient,
+        store: BookmarkStore,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             client,
+            store,
             auth: AuthState::default(),
         }
     }

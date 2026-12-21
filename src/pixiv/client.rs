@@ -55,6 +55,19 @@ pub fn shared_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, ApiErr
         .map_err(|()| ApiError::Network(TransportErrorKind::Other))
 }
 
+/// Runs a one-shot startup future on the shared Tokio runtime.
+///
+/// # Errors
+/// Returns `E` if the future fails, or calls `on_runtime_error` if runtime startup fails.
+pub fn run_blocking_init<T, E, F>(future: F) -> Result<T, String>
+where
+    F: Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    let runtime = shared_tokio_runtime().map_err(|error| error.to_string())?;
+    runtime.block_on(future).map_err(|error| error.to_string())
+}
+
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
     let seconds = raw.parse::<u64>().ok()?;
