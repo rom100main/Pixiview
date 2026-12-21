@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ScrollableMask;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -13,7 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px, uniform_list,
+    AnyElement, Axis, Context, IntoElement, ParentElement, SharedString, Styled, div, px,
+    uniform_list,
 };
 
 use super::WorkspaceView;
@@ -183,6 +185,10 @@ impl WorkspaceView {
                     )
                     .track_scroll(&self.tag_list_scroll)
                     .size_full(),
+                )
+                .child(
+                    ScrollableMask::new(Axis::Vertical, &self.tag_list_scroll)
+                        .id("tag-list-scroll-mask"),
                 )
                 .child(Scrollbar::vertical(&self.tag_list_scroll))
                 .into_any_element()
