@@ -1,4 +1,4 @@
-//! Local embedded Turso `SQLite` bookmark store, schema migrations, and upserts.
+//! Local embedded Turso `SQLite` bookmark store, schema initialization, and upserts.
 mod queries;
 mod types;
 
@@ -148,7 +148,7 @@ impl BookmarkStore {
             .await
             .map_err(|error| DbError::Init(error.to_string()))?;
         let store = Self { db: Arc::new(db) };
-        store.migrate().await?;
+        store.init_schema().await?;
         store.verify_schema().await?;
         Ok(store)
     }
@@ -156,7 +156,7 @@ impl BookmarkStore {
     /// Opens an ephemeral in-memory Turso database for isolated testing.
     ///
     /// # Errors
-    /// Returns [`DbError::Init`] if initialization or migration fails.
+    /// Returns [`DbError::Init`] if initialization fails.
     #[cfg(test)]
     pub async fn open_in_memory() -> Result<Self, DbError> {
         let db = Builder::new_local(":memory:")
@@ -164,7 +164,7 @@ impl BookmarkStore {
             .await
             .map_err(|error| DbError::Init(error.to_string()))?;
         let store = Self { db: Arc::new(db) };
-        store.migrate().await?;
+        store.init_schema().await?;
         store.verify_schema().await?;
         Ok(store)
     }
@@ -175,7 +175,7 @@ impl BookmarkStore {
             .map_err(|error| DbError::Init(error.to_string()))
     }
 
-    async fn migrate(&self) -> Result<(), DbError> {
+    async fn init_schema(&self) -> Result<(), DbError> {
         let conn = self.connect()?;
         for statement in SCHEMA_STATEMENTS {
             conn.execute(statement, ())
