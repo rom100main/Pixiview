@@ -1,4 +1,4 @@
-//! Domain types, redacted OAuth tokens, and structured API errors for Pixiv.
+//! Domain types, redacted OAuth tokens, Pixiv bookmark payloads, and structured API errors.
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +11,6 @@ macro_rules! redacted_token {
         pub struct $name(Arc<str>);
 
         impl $name {
-            #[allow(dead_code)]
             #[must_use]
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -53,23 +52,133 @@ pub struct PixivAccount {
 /// Active OAuth session holding short-lived access token and long-lived refresh token.
 #[derive(Clone, Debug)]
 pub struct AuthSession {
-    #[allow(dead_code)]
     pub access_token: AccessToken,
     pub refresh_token: RefreshToken,
-    #[allow(dead_code)]
     pub expires_at: Instant,
     pub user: PixivAccount,
 }
 
 impl AuthSession {
     /// Returns `true` when the access token is expired or within 60 seconds of expiry.
-    #[allow(dead_code)]
     #[must_use]
     pub fn needs_refresh(&self) -> bool {
         self.expires_at
             .checked_duration_since(Instant::now())
             .is_none_or(|remaining| remaining < Duration::from_secs(60))
     }
+}
+
+/// Pixiv bookmark visibility stream requested from `/v1/user/bookmarks/illust`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkRestrict {
+    Public,
+    Private,
+}
+
+impl BookmarkRestrict {
+    #[must_use]
+    pub const fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_private(self) -> bool {
+        matches!(self, Self::Private)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PixivImageUrls {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub square_medium: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub medium: String,
+    #[serde(default)]
+    pub large: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PixivTag {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(default)]
+    pub translated_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PixivUserProfileImages {
+    #[serde(default)]
+    pub medium: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PixivUser {
+    #[serde(deserialize_with = "deserialize_i64_or_string")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub account: String,
+    #[serde(default)]
+    pub profile_image_urls: PixivUserProfileImages,
+    #[serde(default)]
+    pub is_followed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PixivIllust {
+    #[serde(deserialize_with = "deserialize_i64_or_string")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub title: String,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub illust_type: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub caption: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub create_date: String,
+    #[serde(default)]
+    pub page_count: i64,
+    #[serde(default)]
+    pub width: i64,
+    #[serde(default)]
+    pub height: i64,
+    #[serde(default)]
+    pub sanity_level: i64,
+    #[serde(default)]
+    pub total_view: i64,
+    #[serde(default)]
+    pub total_bookmarks: i64,
+    #[serde(default)]
+    pub visible: bool,
+    #[serde(default)]
+    pub x_restrict: i64,
+    #[serde(default)]
+    pub illust_ai_type: i64,
+    #[serde(default)]
+    pub image_urls: PixivImageUrls,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub meta_pages: Vec<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub tools: Vec<String>,
+    pub user: PixivUser,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub tags: Vec<PixivTag>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BookmarkPage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub illusts: Vec<PixivIllust>,
+    #[serde(default)]
+    pub next_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +231,7 @@ impl fmt::Display for ApiError {
             Self::Forbidden => f.write_str("Pixiv denied access to this resource (403)."),
             Self::NotFound => f.write_str("Pixiv couldn’t find this resource (404)."),
             Self::RateLimited { .. } => {
-                f.write_str("Pixiv rate-limited the request. Retrying shortly.")
+                f.write_str("Pixiv rate-limited the request. Try again in a moment.")
             }
             Self::HttpStatus(code) => write!(f, "Pixiv returned HTTP {code}."),
             Self::Network(TransportErrorKind::Timeout) => {
@@ -169,7 +278,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessToken, RefreshToken};
+    use super::{AccessToken, BookmarkPage, RefreshToken};
 
     #[test]
     fn tokens_redact_debug_output() {
@@ -179,5 +288,57 @@ mod tests {
         assert_eq!(format!("{refresh:?}"), "RefreshToken([REDACTED])");
         assert!(!format!("{access:?}").contains("super-secret"));
         assert!(!format!("{refresh:?}").contains("super-secret"));
+    }
+
+    #[test]
+    fn deserializes_pixiv_bookmark_page_payload() {
+        let raw = r#"{
+            "illusts": [
+                {
+                    "id": 123456,
+                    "title": "Evening Sky",
+                    "type": "illust",
+                    "caption": "Clouds",
+                    "create_date": "2025-04-01T12:00:00+09:00",
+                    "page_count": 2,
+                    "width": 1600,
+                    "height": 1200,
+                    "sanity_level": 2,
+                    "total_view": 1000,
+                    "total_bookmarks": 250,
+                    "visible": true,
+                    "x_restrict": 0,
+                    "illust_ai_type": 1,
+                    "image_urls": {
+                        "square_medium": "https://i.pximg.net/c/360x360_70/123456_square1200.jpg",
+                        "medium": "https://i.pximg.net/c/540x540_70/123456_master1200.jpg",
+                        "large": "https://i.pximg.net/img-master/123456_master1200.jpg"
+                    },
+                    "meta_pages": [],
+                    "tools": ["CLIP STUDIO PAINT"],
+                    "user": {
+                        "id": 77,
+                        "name": "Sora",
+                        "account": "sora_draw",
+                        "profile_image_urls": { "medium": "https://i.pximg.net/user/77.jpg" },
+                        "is_followed": true
+                    },
+                    "tags": [
+                        { "name": "空", "translated_name": "sky" },
+                        { "name": "オリジナル", "translated_name": null }
+                    ]
+                }
+            ],
+            "next_url": "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=999888"
+        }"#;
+        let page: Result<BookmarkPage, _> = serde_json::from_str(raw);
+        assert!(page.is_ok());
+        let Ok(page) = page else {
+            return;
+        };
+        assert_eq!(page.illusts.len(), 1);
+        assert_eq!(page.illusts.first().map(|i| i.id), Some(123_456));
+        assert_eq!(page.illusts.first().map(|i| i.tags.len()), Some(2));
+        assert!(page.next_url.is_some());
     }
 }

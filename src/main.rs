@@ -6,6 +6,7 @@
 mod auth;
 mod db;
 mod pixiv;
+mod sync;
 mod ui;
 
 use std::sync::Arc;

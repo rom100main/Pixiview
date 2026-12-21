@@ -6,15 +6,21 @@ use std::sync::OnceLock;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{
+    ACCEPT_LANGUAGE, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT,
+};
 use serde::Deserialize;
+use url::{Host, Url};
 
 use super::types::{
-    AccessToken, ApiError, AuthSession, PixivAccount, RefreshToken, TransportErrorKind,
-    deserialize_i64_or_string, deserialize_null_default,
+    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PixivAccount, RefreshToken,
+    TransportErrorKind, deserialize_i64_or_string, deserialize_null_default,
 };
 
 const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
+const API_HOST: &str = "app-api.pixiv.net";
+const BOOKMARKS_PATH: &str = "/v1/user/bookmarks/illust";
+const BOOKMARKS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmarks/illust";
 const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
 // Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
 const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
@@ -55,10 +61,25 @@ pub fn shared_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, ApiErr
         .map_err(|()| ApiError::Network(TransportErrorKind::Other))
 }
 
+/// Spawns a future onto the shared Tokio runtime and aborts it automatically on drop.
+///
+/// # Errors
+/// Returns an error string if the runtime cannot be initialized or the task was aborted.
+pub async fn run_on_tokio<T, F>(future: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    let runtime = shared_tokio_runtime().map_err(|error| error.to_string())?;
+    AbortOnDrop(runtime.handle().spawn(future))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Runs a one-shot startup future on the shared Tokio runtime.
 ///
 /// # Errors
-/// Returns `E` if the future fails, or calls `on_runtime_error` if runtime startup fails.
+/// Returns an error message if runtime startup or the future fails.
 pub fn run_blocking_init<T, E, F>(future: F) -> Result<T, String>
 where
     F: Future<Output = Result<T, E>>,
@@ -66,6 +87,36 @@ where
 {
     let runtime = shared_tokio_runtime().map_err(|error| error.to_string())?;
     runtime.block_on(future).map_err(|error| error.to_string())
+}
+
+/// Sleeps on the shared Tokio runtime, aborting immediately if dropped.
+pub async fn sleep_abortable(duration: Duration) {
+    if !duration.is_zero()
+        && let Ok(runtime) = shared_tokio_runtime()
+    {
+        let _ = AbortOnDrop(runtime.handle().spawn(tokio::time::sleep(duration))).await;
+    }
+}
+
+/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
+/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+    let url = Url::parse(raw).map_err(|_| ApiError::ProtocolViolation("invalid next_url"))?;
+    let valid_host =
+        matches!(url.host(), Some(Host::Domain(host)) if host.eq_ignore_ascii_case(API_HOST));
+    if url.scheme() != "https"
+        || !valid_host
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.path() != BOOKMARKS_PATH
+    {
+        return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
+    }
+    Ok(url)
 }
 
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -252,11 +303,66 @@ impl PixivClient {
         ];
         self.post_oauth_form(params).await
     }
+
+    /// Fetches a single page of bookmarked illustrations for `user_id` and `restrict`,
+    /// or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn bookmarks_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkPage, ApiError> {
+        let url = match next_url {
+            Some(raw) => validate_bookmarks_next_url(raw)?,
+            None => Url::parse_with_params(
+                BOOKMARKS_URL,
+                [
+                    ("user_id", user_id.to_string()),
+                    ("restrict", restrict.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?,
+        };
+
+        let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
+            .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
+        let runtime = shared_tokio_runtime()?;
+        let client = self.http.clone();
+
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .get(url)
+                .header(AUTHORIZATION, auth_header)
+                .header(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"))
+                .send()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if !(200..300).contains(&status) {
+            return Err(map_status_error(status, retry_after));
+        }
+
+        serde_json::from_str(&body).map_err(|_| ApiError::Decode)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_auth_session;
+    use super::{parse_auth_session, validate_bookmarks_next_url};
 
     #[test]
     fn parses_oauth_token_response_with_string_user_id() {
@@ -299,5 +405,37 @@ mod tests {
             "user": { "id": 1, "name": "A", "account": "a" }
         }"#;
         assert!(parse_auth_session(payload).is_err());
+    }
+
+    #[test]
+    fn validates_bookmarks_next_url_origin_and_path() {
+        assert!(
+            validate_bookmarks_next_url(
+                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=42"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "http://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=42"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "https://evil.example/v1/user/bookmarks/illust?max_bookmark_id=42"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url("https://app-api.pixiv.net/v1/user/detail?user_id=1")
+                .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "https://app-api.pixiv.net:8443/v1/user/bookmarks/illust?user_id=1"
+            )
+            .is_err()
+        );
     }
 }

@@ -110,19 +110,37 @@ impl WorkspaceView {
         }
 
         if let Some(session) = &self.auth.session {
+            let summary = if self.sync.syncing {
+                format!(
+                    "Syncing bookmarks… ({} fetched, {} new, {} matching current filters)",
+                    self.sync.fetched_count, self.sync.new_count, self.browse.total_count
+                )
+            } else {
+                format!(
+                    "{} bookmarks matching default filters",
+                    self.browse.total_count
+                )
+            };
             return v_flex()
                 .flex_1()
                 .min_h_0()
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .when_some(self.auth.status.as_ref(), |col, status| {
-                    col.child(
-                        div()
-                            .p_3()
-                            .child(Alert::error("auth-status", status.clone())),
-                    )
-                })
+                .when_some(
+                    self.auth
+                        .status
+                        .as_ref()
+                        .or(self.sync.status.as_ref())
+                        .or(self.browse.status.as_ref()),
+                    |col, status| {
+                        col.child(
+                            div()
+                                .p_3()
+                                .child(Alert::error("auth-status", status.clone())),
+                        )
+                    },
+                )
                 .child(
                     Empty::new().header(
                         EmptyHeader::new()
@@ -130,10 +148,7 @@ impl WorkspaceView {
                                 EmptyTitle::new()
                                     .child(format!("Signed in as {}", session.user.name)),
                             )
-                            .description(
-                                EmptyDescription::new()
-                                    .child("Bookmark storage and sync will connect here next."),
-                            ),
+                            .description(EmptyDescription::new().child(summary)),
                     ),
                 )
                 .into_any_element();
