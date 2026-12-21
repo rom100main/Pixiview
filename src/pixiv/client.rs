@@ -1,0 +1,290 @@
+//! Async Pixiv OAuth and App API client backed by `reqwest` and a shared Tokio
+//! runtime with abort-on-drop cancellation from GPUI tasks.
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::OnceLock;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
+use serde::Deserialize;
+
+use super::types::{
+    AccessToken, ApiError, AuthSession, PixivAccount, RefreshToken, TransportErrorKind,
+    deserialize_i64_or_string, deserialize_null_default,
+};
+
+const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
+const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
+// Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
+const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
+const PIXIV_CLIENT_SECRET: &str = "lsACyCD94FhDUtGTXi3QzcFE2uU1hqtDaKeqrdwj";
+const PIXIV_USER_AGENT: &str = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Future for AbortOnDrop<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn shared_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, ApiError> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("pixiview-api")
+                .enable_all()
+                .build()
+                .map_err(|_| ())
+        })
+        .as_ref()
+        .map_err(|()| ApiError::Network(TransportErrorKind::Other))
+}
+
+fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    let seconds = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
+
+pub const fn map_status_error(status: u16, retry_after: Option<Duration>) -> ApiError {
+    match status {
+        401 => ApiError::Unauthorized,
+        403 => ApiError::Forbidden,
+        404 => ApiError::NotFound,
+        429 => ApiError::RateLimited { retry_after },
+        code => ApiError::HttpStatus(code),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthTokenResponse {
+    access_token: String,
+    refresh_token: String,
+    #[serde(default = "default_expires_in")]
+    expires_in: u64,
+    user: OAuthUser,
+}
+
+const fn default_expires_in() -> u64 {
+    3600
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthUser {
+    #[serde(deserialize_with = "deserialize_i64_or_string")]
+    id: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    account: String,
+    #[serde(default)]
+    profile_image_urls: OAuthProfileImageUrls,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OAuthProfileImageUrls {
+    #[serde(rename = "px_170x170")]
+    large: Option<String>,
+    #[serde(rename = "px_50x50")]
+    medium: Option<String>,
+    #[serde(rename = "px_16x16")]
+    small: Option<String>,
+}
+
+fn parse_auth_session(body: &str) -> Result<AuthSession, ApiError> {
+    let parsed: OAuthTokenResponse = serde_json::from_str(body).map_err(|_| ApiError::Decode)?;
+    let access = parsed.access_token.trim();
+    let refresh = parsed.refresh_token.trim();
+    if access.is_empty() || refresh.is_empty() {
+        return Err(ApiError::ProtocolViolation("empty OAuth token"));
+    }
+    let avatar_url = parsed
+        .user
+        .profile_image_urls
+        .large
+        .or(parsed.user.profile_image_urls.medium)
+        .or(parsed.user.profile_image_urls.small)
+        .filter(|value| !value.trim().is_empty());
+
+    let ttl = Duration::from_secs(parsed.expires_in.max(60));
+    let expires_at = Instant::now().checked_add(ttl).unwrap_or_else(Instant::now);
+
+    Ok(AuthSession {
+        access_token: AccessToken::from(access.to_owned()),
+        refresh_token: RefreshToken::from(refresh.to_owned()),
+        expires_at,
+        user: PixivAccount {
+            id: parsed.user.id,
+            name: parsed.user.name,
+            account: parsed.user.account,
+            avatar_url,
+        },
+    })
+}
+
+/// Async Pixiv HTTP client for OAuth and App API operations.
+#[derive(Clone)]
+pub struct PixivClient {
+    http: reqwest::Client,
+}
+
+impl PixivClient {
+    /// Initializes the underlying `reqwest` client.
+    ///
+    /// # Errors
+    /// Returns [`ApiError::Network`] if TLS or client initialization fails.
+    pub fn new() -> Result<Self, ApiError> {
+        let mut default_headers = HeaderMap::new();
+        default_headers.insert(USER_AGENT, HeaderValue::from_static(PIXIV_USER_AGENT));
+        default_headers.insert("app-os", HeaderValue::from_static("android"));
+        default_headers.insert("app-os-version", HeaderValue::from_static("11"));
+        default_headers.insert("app-version", HeaderValue::from_static("5.0.234"));
+
+        let http = reqwest::Client::builder()
+            .default_headers(default_headers)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| ApiError::from_reqwest(&error))?;
+
+        Ok(Self { http })
+    }
+
+    async fn post_oauth_form(
+        &self,
+        params: Vec<(&'static str, String)>,
+    ) -> Result<AuthSession, ApiError> {
+        let runtime = shared_tokio_runtime()?;
+        let client = self.http.clone();
+
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .post(OAUTH_TOKEN_URL)
+                .form(&params)
+                .send()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if status == 400 || status == 401 {
+            return Err(ApiError::Unauthorized);
+        }
+        if !(200..300).contains(&status) {
+            return Err(map_status_error(status, retry_after));
+        }
+
+        parse_auth_session(&body)
+    }
+
+    /// Exchanges an `OAuth2` PKCE authorization `code` and `code_verifier` for tokens.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] if the network call, HTTP status, or JSON decoding fails.
+    pub async fn exchange_authorization_code(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<AuthSession, ApiError> {
+        let params = vec![
+            ("client_id", PIXIV_CLIENT_ID.to_owned()),
+            ("client_secret", PIXIV_CLIENT_SECRET.to_owned()),
+            ("grant_type", "authorization_code".to_owned()),
+            ("code", code.to_owned()),
+            ("code_verifier", code_verifier.to_owned()),
+            ("redirect_uri", PIXIV_REDIRECT_URI.to_owned()),
+            ("include_policy", "true".to_owned()),
+        ];
+        self.post_oauth_form(params).await
+    }
+
+    /// Refreshes an expired or startup Pixiv session using a saved refresh token.
+    ///
+    /// # Errors
+    /// Returns [`ApiError::Unauthorized`] if the refresh token was revoked, or another [`ApiError`].
+    pub async fn refresh_session(
+        &self,
+        refresh_token: &RefreshToken,
+    ) -> Result<AuthSession, ApiError> {
+        let params = vec![
+            ("client_id", PIXIV_CLIENT_ID.to_owned()),
+            ("client_secret", PIXIV_CLIENT_SECRET.to_owned()),
+            ("grant_type", "refresh_token".to_owned()),
+            ("refresh_token", refresh_token.as_str().to_owned()),
+            ("include_policy", "true".to_owned()),
+        ];
+        self.post_oauth_form(params).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_auth_session;
+
+    #[test]
+    fn parses_oauth_token_response_with_string_user_id() {
+        let payload = r#"{
+            "access_token": "acc_123",
+            "expires_in": 3600,
+            "refresh_token": "ref_456",
+            "user": {
+                "id": "987654",
+                "name": "Rin",
+                "account": "rin_art",
+                "profile_image_urls": {
+                    "px_170x170": "https://i.pximg.net/user-profile/img/rin.jpg"
+                }
+            }
+        }"#;
+        let session = parse_auth_session(payload);
+        assert!(session.is_ok());
+        let Ok(session) = session else {
+            return;
+        };
+        assert_eq!(session.access_token.as_str(), "acc_123");
+        assert_eq!(session.refresh_token.as_str(), "ref_456");
+        assert_eq!(session.user.id, 987_654);
+        assert_eq!(session.user.name, "Rin");
+        assert_eq!(session.user.account, "rin_art");
+        assert_eq!(
+            session.user.avatar_url.as_deref(),
+            Some("https://i.pximg.net/user-profile/img/rin.jpg")
+        );
+        assert!(!session.needs_refresh());
+    }
+
+    #[test]
+    fn rejects_empty_oauth_tokens() {
+        let payload = r#"{
+            "access_token": "",
+            "expires_in": 3600,
+            "refresh_token": "ref_456",
+            "user": { "id": 1, "name": "A", "account": "a" }
+        }"#;
+        assert!(parse_auth_session(payload).is_err());
+    }
+}
