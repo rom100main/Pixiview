@@ -304,7 +304,7 @@ fn render_artist_footer(
         .into_any_element()
 }
 
-/// Renders a single square illustration card matching the v2 component spec:
+/// Renders a single square illustration card:
 /// - square rounded thumbnail
 /// - overlay heart (or edit button in Bookmarks) inside the bottom-right of the image
 /// - optional title and optional artist avatar + name below.
