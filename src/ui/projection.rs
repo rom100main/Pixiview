@@ -1,7 +1,7 @@
 //! Pure 6-wide illustration grid projection and responsive square tile sizing.
 use std::ops::Range;
 
-/// Fixed number of illustration cards per row in Pixiview v1.
+/// Fixed number of illustration cards per row.
 pub const GRID_COLUMNS: usize = 6;
 /// Spacing between grid cards and rows in pixels.
 pub const GRID_GAP_PX: f32 = 12.0;
@@ -22,8 +22,8 @@ pub fn row_slice_range(row_index: usize, item_count: usize) -> Range<usize> {
     start..end
 }
 
-/// Computes the exact square tile side length (in logical pixels) so 6 tiles plus
-/// 5 gaps span the full `available_width_px` edge-to-edge without right-edge slack.
+/// Computes the exact square tile side length (in logical pixels)
+/// so 6 tiles plus 5 gaps span the full `available_width_px` edge-to-edge without right-edge slack.
 #[must_use]
 pub fn compute_tile_px(available_width_px: f32, gap_px: f32) -> f32 {
     // 6 columns => 5 inter-column gaps.

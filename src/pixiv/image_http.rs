@@ -1,6 +1,6 @@
-//! GPUI `HttpClient` backed by `reqwest` and a shared Tokio runtime that injects
-//! the required Pixiv `Referer` header and maintains a sharded local disk cache
-//! for allowlisted `pximg.net` image CDN hosts.
+//! GPUI `HttpClient` backed by `reqwest`
+//! and a shared Tokio runtime that injects the required Pixiv `Referer` header
+//! and maintains a sharded local disk cache for allowlisted `pximg.net` image CDN hosts.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -115,8 +115,8 @@ async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// GPUI `HttpClient` using `reqwest` that attaches Pixiv CDN headers and caches
-/// `*.pximg.net` thumbnails on disk with bounded concurrency.
+/// GPUI `HttpClient` using `reqwest` that attaches Pixiv CDN headers
+/// and caches `*.pximg.net` thumbnails on disk with bounded concurrency.
 pub struct PixivHttpClient {
     follow: reqwest::Client,
     no_follow: reqwest::Client,

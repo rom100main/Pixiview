@@ -40,10 +40,9 @@ fn is_safe_https_url(raw: &str) -> bool {
 
 /// Validates whether a navigation inside the embedded sign-in `WebView` is permitted.
 ///
-/// Allows HTTPS domain URLs plus internal frame URLs
-/// (`about:blank`, `about:srcdoc`, `blob:https://...`) so Pixiv's sign-in page,
-/// anti-bot widgets, and third-party OAuth iframes work while blocking plaintext
-/// HTTP, local files, `javascript:`, IP literals, and external OS URI schemes.
+/// Allows HTTPS domain URLs plus internal frame URLs (`about:blank`, `about:srcdoc`, `blob:https://...`)
+/// so Pixiv's sign-in page, anti-bot widgets, and third-party OAuth iframes work
+/// while blocking plaintext HTTP, local files, `javascript:`, IP literals, and external OS URI schemes.
 #[must_use]
 pub fn is_allowed_navigation_url(raw: &str) -> bool {
     if matches!(raw, "about:blank" | "about:srcdoc") {
@@ -68,8 +67,8 @@ pub struct LoginView {
 }
 
 impl LoginView {
-    /// Creates an ephemeral, incognito Pixiv sign-in webview that intercepts the
-    /// OAuth callback redirect and emits the authorization code over the returned receiver.
+    /// Creates an ephemeral, incognito Pixiv sign-in webview that intercepts the OAuth callback redirect
+    /// and emits the authorization code over the returned receiver.
     ///
     /// # Errors
     /// Returns [`LoginError::PkceInit`] or [`LoginError::WebViewInit`] on failure.

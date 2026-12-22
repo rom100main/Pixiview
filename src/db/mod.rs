@@ -125,8 +125,8 @@ impl BookmarkStore {
 
     /// Opens (or creates) a local embedded Turso database at `path`.
     ///
-    /// If the existing file is unreadable, corrupted, or incompatible with the current
-    /// schema, it is removed and rebuilt cleanly from scratch.
+    /// If the existing file is unreadable, corrupted, or incompatible with the current schema,
+    /// it is removed and rebuilt cleanly from scratch.
     ///
     /// # Errors
     /// Returns [`DbError::Init`] if creating parent folders or initializing a fresh database fails.
@@ -347,11 +347,12 @@ impl BookmarkStore {
         Ok(())
     }
 
-    /// Updates user-added bookmark tags (`source = 'bookmark'`) for a batch of illustrations
-    /// returned by Pixiv's Web Ajax endpoint, returning how many illustrations changed.
+    /// Updates user-added bookmark tags (`source = 'bookmark'`)
+    /// for a batch of illustrations returned by Pixiv's Web Ajax endpoint,
+    /// returning how many illustrations changed.
     ///
-    /// Preserves illustration-owned tags (`source = 'illust'`) and skips illustrations not yet
-    /// present in `illusts`.
+    /// Preserves illustration-owned tags (`source = 'illust'`)
+    /// and skips illustrations not yet present in `illusts`.
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if the transaction fails.

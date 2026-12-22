@@ -1,8 +1,8 @@
 //! Hybrid Pixiv bookmark synchronization coordinator:
-//! 1. App API (`/v1/user/bookmarks/illust`, `max_bookmark_id` cursor) for full artwork metadata,
-//!    `total_bookmarks` (Popular sort), and English-translated illustration tags.
-//! 2. Web Ajax (`/ajax/user/{id}/illusts/bookmarks`, `limit=100` with `PHPSESSID`) for inline
-//!    user-added `bookmarkTags` across arbitrarily large bookmark collections (~200 calls for 20k).
+//! 1. App API (`/v1/user/bookmarks/illust`, `max_bookmark_id` cursor)
+//!    for full artwork metadata, `total_bookmarks` (Popular sort), and English-translated illustration tags.
+//! 2. Web Ajax (`/ajax/user/{id}/illusts/bookmarks`, `limit=100` with `PHPSESSID`)
+//!    for inline user-added `bookmarkTags` across arbitrarily large bookmark collections.
 mod order;
 
 use std::collections::HashSet;

@@ -1,5 +1,5 @@
-//! Async Pixiv OAuth, App API, and Web Ajax client backed by `reqwest` and a shared Tokio
-//! runtime with abort-on-drop cancellation from GPUI tasks.
+//! Async Pixiv OAuth, App API, and Web Ajax client backed by `reqwest`
+//! and a shared Tokio runtime with abort-on-drop cancellation from GPUI tasks.
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -103,8 +103,8 @@ pub async fn sleep_abortable(duration: Duration) {
     }
 }
 
-/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
-/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+/// Validates that a `next_url` returned by Pixiv's bookmark API points
+/// strictly to `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
 ///
 /// # Errors
 /// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
@@ -183,8 +183,8 @@ fn is_pixiv_rate_limit_error(text: &str) -> bool {
     contains_ascii_ci(text, "rate limit") || contains_ascii_ci(text, "too many requests")
 }
 
-/// Classifies a non-2xx Pixiv HTTP response, handling Pixiv App API quirks where
-/// expired OAuth tokens and rate limits are frequently returned as HTTP `400`/`403`.
+/// Classifies a non-2xx Pixiv HTTP response, handling Pixiv App API quirks
+/// where expired OAuth tokens and rate limits are frequently returned as HTTP `400`/`403`.
 #[must_use]
 pub fn classify_http_error(status: u16, retry_after: Option<Duration>, body: &str) -> ApiError {
     let detail = extract_error_detail(body);
@@ -587,8 +587,8 @@ impl PixivClient {
         })
     }
 
-    /// Fetches up to `limit` (100) bookmarked illustrations and their inline user-added
-    /// `bookmarkTags` from Pixiv's Web Ajax endpoint using the `PHPSESSID` web cookie.
+    /// Fetches up to `limit` (100) bookmarked illustrations and their inline user-added `bookmarkTags`
+    /// from Pixiv's Web Ajax endpoint using the `PHPSESSID` web cookie.
     ///
     /// # Errors
     /// Returns [`ApiError`] on transport failure, expired cookie (`Unauthorized`), rate limit,

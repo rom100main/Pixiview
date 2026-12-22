@@ -1,5 +1,5 @@
-//! Stacked tag search box and virtualized tag list with Japanese + greyed English
-//! translations, dynamic usage counts, and include/exclude toggles.
+//! Stacked tag search box and virtualized tag list
+//! with Japanese + greyed English translations, dynamic usage counts, and include/exclude toggles.
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;

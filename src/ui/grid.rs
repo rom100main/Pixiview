@@ -1,5 +1,5 @@
-//! Scrollable workspace content list combining the top search/filter/tag controls
-//! (item 0) with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
+//! Scrollable workspace content list combining the top search/filter/tag controls (item 0)
+//! with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;

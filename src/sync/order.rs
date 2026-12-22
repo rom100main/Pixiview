@@ -1,5 +1,5 @@
-//! Monotonic `bookmark_order` computation for newest-liked and oldest-liked sorting
-//! across paginated `public` and `private` Pixiv bookmark streams.
+//! Monotonic `bookmark_order` computation for newest-liked and oldest-liked
+//! sorting across paginated `public` and `private` Pixiv bookmark streams.
 use url::Url;
 
 const PAGE_STRIDE: i64 = 64;

@@ -29,7 +29,7 @@ use crate::pixiv::{ApiError, AuthSession, PhpSessionId, PixivClient, RefreshToke
 use crate::sync::{SyncConfig, SyncProgress, run_bookmark_sync};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
-const TAG_SEARCH_DEBOUNCE: Duration = Duration::from_millis(110);
+const TAG_SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
 /// Symmetric `px_4` left + right padding (16px each) matching the header controls.
 const GRID_HORIZONTAL_PADDING_PX: f32 = 32.0;
 
@@ -344,8 +344,9 @@ impl WorkspaceView {
 
     /// Attempts to restore a saved Pixiv session from disk.
     ///
-    /// Returns `true` when a saved refresh token was found and background
-    /// refresh has been started; returns `false` when interactive sign-in is needed.
+    /// Returns
+    /// - `true` when a saved refresh token was found and background refresh has been started,
+    /// - `false` when interactive sign-in is needed.
     pub fn restore_saved_session(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let saved = match load_session() {
             Ok(saved) => saved,

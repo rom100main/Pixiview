@@ -39,7 +39,8 @@ impl AssetSource for AppAssets {
 
 fn main() {
     #[cfg(target_os = "windows")]
-    // SAFETY: Called at the very start of `main` before any other threads exist,
+    // SAFETY:
+    // Called at the very start of `main` before any other threads exist,
     // as required by `gpui-webview` so the WebView2 child view renders on Windows.
     unsafe {
         std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "true");
