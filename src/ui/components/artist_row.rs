@@ -19,17 +19,17 @@ use crate::ui::WorkspaceView;
 use crate::ui::navigation::Page;
 
 const PREVIEW_THUMB_COUNT: usize = 3;
-const ARTIST_AVATAR_PX: f32 = 64.0;
+const ARTIST_AVATAR_PX: f32 = 76.0;
 const ARTIST_INFO_WIDTH_PX: f32 = 172.0;
 
 /// Computes responsive square tile size for the 3 preview artworks inside an
 /// [`render_artist_row`] card so the avatar, info block, and 3 square tiles fit cleanly.
 #[must_use]
 pub const fn artist_row_tile_px(available_width: f32) -> f32 {
-    // Inner card width: available_width - card padding (24px) - avatar (64px) - info col (172px) - gaps (44px)
-    let remaining = available_width - 24.0 - ARTIST_AVATAR_PX - ARTIST_INFO_WIDTH_PX - 44.0;
+    // Inner card width: available_width - card padding (32px) - avatar (76px) - info col (172px) - gaps (56px)
+    let remaining = available_width - 32.0 - ARTIST_AVATAR_PX - ARTIST_INFO_WIDTH_PX - 56.0;
     let raw = remaining / 3.0;
-    raw.clamp(84.0, 152.0)
+    raw.clamp(104.0, 188.0)
 }
 
 fn render_profile_avatar(
@@ -128,7 +128,7 @@ fn render_artist_info_column(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-name-{user_id}")))
-                .text_sm()
+                .text_base()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
                 .truncate()
@@ -167,7 +167,7 @@ pub fn render_artist_row(
         .flex_shrink_0()
         .items_center()
         .justify_end()
-        .gap_2();
+        .gap_3();
     let mut rendered = 0_usize;
     for illust in preview.illusts.iter().take(PREVIEW_THUMB_COUNT) {
         rendered = rendered.saturating_add(1);
@@ -219,8 +219,8 @@ pub fn render_artist_row(
         .child(
             h_flex()
                 .w_full()
-                .p_3()
-                .gap_3()
+                .p_4()
+                .gap_4()
                 .items_center()
                 .justify_between()
                 .rounded(radius)
@@ -232,7 +232,7 @@ pub fn render_artist_row(
                         .flex_1()
                         .min_w_0()
                         .items_center()
-                        .gap_3()
+                        .gap_4()
                         .child(render_profile_avatar(preview, id_prefix, cx))
                         .child(render_artist_info_column(
                             preview,
