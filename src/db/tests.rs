@@ -689,3 +689,39 @@ async fn user_bookmark_tags_ranked_and_write_through_mutations() {
         .unwrap_or_else(|_| std::process::abort());
     assert_eq!(ranked_after, vec![("fav".to_owned(), 1)]);
 }
+
+#[tokio::test]
+async fn followed_artist_single_upsert_and_delete_write_through() {
+    let store = seeded_store().await;
+    store
+        .upsert_followed_artist(&UpsertFollowedArtist {
+            user_id: 1,
+            name: "Hana".to_owned(),
+            account: "hana".to_owned(),
+            profile_image_url: Some("https://i.pximg.net/u/1.jpg".to_owned()),
+            private: false,
+            follow_order: 0,
+        })
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let list = store
+        .list_followed_artists_ranked()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        list.first().map(|a| (a.user_id, a.bookmark_count)),
+        Some((1, 2))
+    );
+
+    store
+        .delete_followed_artist(1)
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    let after = store
+        .list_followed_artists_ranked()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert_eq!(after.len(), 0);
+}

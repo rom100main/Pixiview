@@ -1,5 +1,6 @@
 //! Pixiv HTTP image proxy, domain types, and async API client.
 mod actions;
+mod artist;
 mod browse;
 mod client;
 mod detail;
@@ -10,6 +11,7 @@ mod search;
 mod search_web;
 mod types;
 
+pub use artist::{FollowState, UserDetail, extract_artist_social_links};
 pub use browse::{FollowRestrict, RankingMode};
 pub use client::PixivClient;
 pub use detail::{

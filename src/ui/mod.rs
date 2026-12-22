@@ -1,4 +1,5 @@
 //! Desktop UI workspace composed of isolated GPUI entities and pure modules.
+mod artist;
 mod auth;
 mod components;
 mod detail;
@@ -30,6 +31,7 @@ use gpui_kit::{
     Subscription, Task, UniformListScrollHandle, Window, px,
 };
 
+use self::artist::ArtistProfileState;
 use self::auth::AuthState;
 use self::detail::IllustDetailState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
@@ -128,6 +130,7 @@ pub struct WorkspaceView {
     search: SearchState,
     search_controls: SearchControls,
     detail: IllustDetailState,
+    artist: ArtistProfileState,
     editor: BookmarkEditorState,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
@@ -187,6 +190,7 @@ impl WorkspaceView {
             search: SearchState::default(),
             search_controls,
             detail: IllustDetailState::default(),
+            artist: ArtistProfileState::default(),
             editor: BookmarkEditorState::default(),
             global_search_input,
             search_input,
@@ -233,7 +237,8 @@ impl WorkspaceView {
                 }
             }
             Page::IllustDetail(illust_id) => self.load_illust_detail(illust_id, cx),
-            Page::Bookmarks | Page::Artist(_) => {}
+            Page::Artist(artist_id) => self.load_artist_profile(artist_id, cx),
+            Page::Bookmarks => {}
         }
     }
 

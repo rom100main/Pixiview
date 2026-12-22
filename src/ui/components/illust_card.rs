@@ -95,6 +95,14 @@ impl CardOptions {
         rank_badge: None,
         id_prefix: "browse",
     };
+
+    pub const ARTIST_WORK: Self = Self {
+        show_title: true,
+        show_artist: false,
+        edit_mode: false,
+        rank_badge: None,
+        id_prefix: "artist",
+    };
 }
 
 fn render_overlay_action(

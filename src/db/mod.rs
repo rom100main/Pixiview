@@ -493,20 +493,21 @@ impl BookmarkStore {
         artist: &UpsertFollowedArtist,
     ) -> Result<(), DbError> {
         let conn = self.connect()?;
+        let restrict = if artist.private { "private" } else { "public" };
         conn.execute(
-            "INSERT INTO followed_artists (user_id, name, account, profile_image_url, is_private, follow_order) \
+            "INSERT INTO followed_artists (user_id, name, account, profile_image_url, restrict, follow_order) \
              VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT MAX(follow_order) FROM followed_artists), 0) + 1) \
              ON CONFLICT(user_id) DO UPDATE SET \
                 name = excluded.name, \
                 account = excluded.account, \
                 profile_image_url = COALESCE(excluded.profile_image_url, followed_artists.profile_image_url), \
-                is_private = excluded.is_private",
+                restrict = excluded.restrict",
             (
                 artist.user_id,
                 artist.name.as_str(),
                 artist.account.as_str(),
                 artist.profile_image_url.as_deref(),
-                i64::from(artist.private),
+                restrict,
             ),
         )
         .await

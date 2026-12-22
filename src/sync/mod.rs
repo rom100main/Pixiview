@@ -316,6 +316,17 @@ async fn run_bookmark_sync_inner<A: BookmarkApi>(
         progress_tx,
     };
 
+    let prioritize_following = store
+        .list_followed_artists_ranked()
+        .await
+        .is_ok_and(|rows| rows.is_empty());
+    if prioritize_following
+        && let PhaseOutcome::ReauthRequired(reason) =
+            sync_followed_artists(&ctx, &mut session, &mut totals).await?
+    {
+        return Ok((PhaseOutcome::ReauthRequired(reason), totals));
+    }
+
     if let PhaseOutcome::ReauthRequired(reason) =
         run_bookmarks_phase(&ctx, &mut session, bookmarks_full_done, &mut totals).await?
     {
@@ -342,8 +353,9 @@ async fn run_bookmark_sync_inner<A: BookmarkApi>(
         clear_web_tags_resume_state(store).await;
     }
 
-    if let PhaseOutcome::ReauthRequired(reason) =
-        sync_followed_artists(&ctx, &mut session, &mut totals).await?
+    if !prioritize_following
+        && let PhaseOutcome::ReauthRequired(reason) =
+            sync_followed_artists(&ctx, &mut session, &mut totals).await?
     {
         return Ok((PhaseOutcome::ReauthRequired(reason), totals));
     }

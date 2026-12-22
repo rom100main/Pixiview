@@ -226,6 +226,7 @@ impl WorkspaceView {
         self.feeds.clear_all();
         self.search.clear();
         self.detail.clear();
+        self.artist.clear();
         self.editor.clear();
         self.nav.history.clear();
 

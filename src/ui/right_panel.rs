@@ -174,6 +174,9 @@ impl WorkspaceView {
             &self.feeds.rankings.illusts,
             &self.feeds.feed.illusts,
             &self.search.visible_illusts,
+            &self.artist.illusts.illusts,
+            &self.artist.manga.illusts,
+            &self.artist.bookmarks.illusts,
         ] {
             if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
                 return Some(found.clone());
@@ -192,6 +195,9 @@ impl WorkspaceView {
             &mut self.feeds.home,
             &mut self.feeds.rankings,
             &mut self.feeds.feed,
+            &mut self.artist.illusts,
+            &mut self.artist.manga,
+            &mut self.artist.bookmarks,
         ] {
             if feed.illusts.iter().any(|i| i.id == illust_id) {
                 let mut updated = feed.illusts.to_vec();

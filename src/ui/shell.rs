@@ -7,11 +7,10 @@ use std::ops::Range;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, Selectable, StyledExt};
 use gpui_kit::component::{
-    ActiveTheme, Sizable, TitleBar,
+    ActiveTheme, Icon, Sizable, TitleBar,
     alert::Alert,
     avatar::Avatar,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     input::Input,
     scroll::Scrollbar,
@@ -235,11 +234,18 @@ impl WorkspaceView {
                     .w_full()
                     .justify_start()
                     .selected(active)
-                    .icon(*icon)
-                    .label(*label)
+                    .accessibility_label(*label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_to(target.clone(), cx);
-                    })),
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2p5()
+                            .child(Icon::new(*icon).small())
+                            .child(*label),
+                    ),
             );
         }
 
@@ -296,27 +302,6 @@ impl WorkspaceView {
         side.into_any_element()
     }
 
-    fn render_placeholder_page(
-        title: &'static str,
-        description: String,
-        _cx: &Context<Self>,
-    ) -> AnyElement {
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .justify_center()
-            .p_8()
-            .child(
-                Empty::new().header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child(title))
-                        .description(EmptyDescription::new().child(description)),
-                ),
-            )
-            .into_any_element()
-    }
-
     fn active_page_content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.nav.page {
             Page::Bookmarks => self.render_scrollable_workspace(cx),
@@ -325,11 +310,7 @@ impl WorkspaceView {
             Page::Feed => self.render_remote_feed_page(FeedKind::Feed, cx),
             Page::Search => self.render_search_page(cx),
             Page::IllustDetail(_) => self.render_illust_detail_page(cx),
-            Page::Artist(id) => Self::render_placeholder_page(
-                "Artist Profile",
-                format!("Artist #{id} profile view coming in Milestone 6."),
-                cx,
-            ),
+            Page::Artist(_) => self.render_artist_profile_page(cx),
         }
     }
 
@@ -487,6 +468,7 @@ impl Render for WorkspaceView {
         self.sync_remote_lists(window);
         self.sync_search_lists(window);
         self.sync_detail_lists();
+        self.sync_artist_lists(window);
         v_flex()
             .relative()
             .size_full()
