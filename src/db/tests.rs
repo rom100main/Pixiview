@@ -667,7 +667,10 @@ async fn user_bookmark_tags_ranked_and_write_through_mutations() {
         .list_user_bookmark_tags_ranked()
         .await
         .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(ranked, vec![("fav".to_owned(), 2), ("bg".to_owned(), 1)]);
+    assert_eq!(
+        ranked,
+        vec![("fav".to_owned(), None, 2), ("bg".to_owned(), None, 1)]
+    );
 
     store
         .set_bookmark_visibility(101, true)
@@ -687,7 +690,7 @@ async fn user_bookmark_tags_ranked_and_write_through_mutations() {
         .list_user_bookmark_tags_ranked()
         .await
         .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(ranked_after, vec![("fav".to_owned(), 1)]);
+    assert_eq!(ranked_after, vec![("fav".to_owned(), None, 1)]);
 }
 
 #[tokio::test]

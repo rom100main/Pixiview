@@ -1,25 +1,87 @@
 //! Reusable `ArtistRow` component shared by Search -> Users and Artist Profile -> Similar artists.
+//! Horizontal layout:
+//! `[ profile image ] [ Name / @account / Follow ] [ Image 1 ] [ Image 2 ] [ Image 3 ]`
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
-    avatar::Avatar,
+    ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 
 use crate::pixiv::{BookmarkRestrict, UserPreview};
 use crate::ui::WorkspaceView;
 use crate::ui::navigation::Page;
 
-const PREVIEW_THUMB_COUNT: usize = 5;
+const PREVIEW_THUMB_COUNT: usize = 3;
+const ARTIST_INFO_WIDTH_PX: f32 = 172.0;
 
-fn render_artist_header(
+/// Computes responsive square tile size for the profile image and 3 preview artworks inside an
+/// [`render_artist_row`] card so all 4 square tiles fit cleanly without overflow.
+#[must_use]
+pub const fn artist_row_tile_px(available_width: f32) -> f32 {
+    // Inner card width: available_width - card horizontal padding (24px) - info col (172px) - gaps (44px)
+    let remaining = available_width - 24.0 - ARTIST_INFO_WIDTH_PX - 44.0;
+    let raw = remaining / 4.0;
+    raw.clamp(84.0, 152.0)
+}
+
+fn render_profile_square(
+    preview: &UserPreview,
+    tile_px: f32,
+    id_prefix: &'static str,
+    cx: &Context<WorkspaceView>,
+) -> AnyElement {
+    let user_id = preview.user.id;
+    let radius = cx.theme().radius;
+    let avatar_url = preview
+        .user
+        .profile_image_urls
+        .medium
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .map(ToOwned::to_owned);
+
+    div()
+        .id(SharedString::from(format!("{id_prefix}-avatar-{user_id}")))
+        .relative()
+        .size(px(tile_px))
+        .flex_shrink_0()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(cx.theme().muted)
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.navigate_to(Page::Artist(user_id), cx);
+        }))
+        .child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground.opacity(0.45))
+                .child(Icon::new(IconName::UserRound)),
+        )
+        .when_some(avatar_url, |frame, url| {
+            frame.child(
+                img(SharedString::from(url))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_artist_info_column(
     preview: &UserPreview,
     is_followed: bool,
     id_prefix: &'static str,
@@ -32,7 +94,7 @@ fn render_artist_header(
 
     let follow_name = artist_name.clone();
     let follow_account = artist_account;
-    let follow_avatar = avatar_url.clone();
+    let follow_avatar = avatar_url;
 
     let follow_btn = Button::new(SharedString::from(format!("{id_prefix}-follow-{user_id}")))
         .small()
@@ -59,75 +121,50 @@ fn render_artist_header(
         follow_btn.primary()
     };
 
-    h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap_3()
+    v_flex()
+        .w(px(ARTIST_INFO_WIDTH_PX))
+        .flex_shrink_0()
+        .justify_center()
+        .gap_1()
         .child(
-            h_flex()
-                .id(SharedString::from(format!("{id_prefix}-artist-{user_id}")))
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_2p5()
+            div()
+                .id(SharedString::from(format!("{id_prefix}-name-{user_id}")))
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .truncate()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate_to(Page::Artist(user_id), cx);
                 }))
-                .child(
-                    Avatar::new()
-                        .size(rems(2.2))
-                        .flex_shrink_0()
-                        .name(artist_name.clone())
-                        .placeholder(IconName::UserRound)
-                        .when_some(avatar_url, |avatar, url| {
-                            avatar.src(SharedString::from(url))
-                        }),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(cx.theme().foreground)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(artist_name),
-                        )
-                        .when(!preview.user.account.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(format!("@{}", preview.user.account)),
-                            )
-                        }),
-                ),
+                .child(artist_name),
         )
-        .child(follow_btn)
+        .when(!preview.user.account.is_empty(), |col| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format!("@{}", preview.user.account)),
+            )
+        })
+        .child(h_flex().pt_1().child(follow_btn))
         .into_any_element()
 }
 
-/// Renders an artist header (clickable avatar + name + Follow/Following toggle) above
-/// a horizontal row of their latest artwork thumbnails.
+/// Renders an artist card with square profile image, vertical `[Name / @account / Follow]` column,
+/// and 3 square rounded preview artworks.
 pub fn render_artist_row(
     preview: &UserPreview,
     is_followed: bool,
+    tile_px: f32,
     id_prefix: &'static str,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
     let user_id = preview.user.id;
-    let header = render_artist_header(preview, is_followed, id_prefix, cx);
+    let radius = cx.theme().radius;
 
-    let mut thumbs = h_flex().w_full().gap_2();
+    let mut thumbs = h_flex().flex_1().min_w_0().items_center().gap_2();
     let mut rendered = 0_usize;
     for illust in preview.illusts.iter().take(PREVIEW_THUMB_COUNT) {
         rendered = rendered.saturating_add(1);
@@ -142,10 +179,10 @@ pub fn render_artist_row(
                 .id(SharedString::from(format!(
                     "{id_prefix}-art-{user_id}-{illust_id}"
                 )))
-                .flex_1()
-                .min_w_0()
-                .h(px(120.))
-                .rounded(cx.theme().radius)
+                .relative()
+                .size(px(tile_px))
+                .flex_shrink_0()
+                .rounded(radius)
                 .overflow_hidden()
                 .bg(cx.theme().muted)
                 .cursor_pointer()
@@ -153,15 +190,23 @@ pub fn render_artist_row(
                     this.navigate_to(Page::IllustDetail(illust_id), cx);
                 }))
                 .child(
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .text_color(cx.theme().muted_foreground.opacity(0.45))
+                        .child(Icon::new(IconName::Image)),
+                )
+                .child(
                     img(SharedString::from(thumb_url))
+                        .absolute()
+                        .inset_0()
                         .size_full()
+                        .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 ),
         );
-    }
-
-    for _ in 0..PREVIEW_THUMB_COUNT.saturating_sub(rendered) {
-        thumbs = thumbs.child(div().flex_1().min_w_0());
     }
 
     div()
@@ -169,15 +214,22 @@ pub fn render_artist_row(
         .px_4()
         .pb_3()
         .child(
-            v_flex()
+            h_flex()
                 .w_full()
                 .p_3()
                 .gap_3()
-                .rounded(cx.theme().radius)
+                .items_center()
+                .rounded(radius)
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.25))
-                .child(header)
+                .child(render_profile_square(preview, tile_px, id_prefix, cx))
+                .child(render_artist_info_column(
+                    preview,
+                    is_followed,
+                    id_prefix,
+                    cx,
+                ))
                 .when(rendered > 0, |card| card.child(thumbs)),
         )
         .into_any_element()

@@ -36,10 +36,11 @@ impl WorkspaceView {
             .as_deref()
             .filter(|u| !u.is_empty());
 
+        let radius = cx.theme().radius;
         div()
             .w_full()
             .h(px(164.))
-            .rounded(cx.theme().radius)
+            .rounded(radius)
             .overflow_hidden()
             .border_1()
             .border_color(cx.theme().border)
@@ -48,13 +49,14 @@ impl WorkspaceView {
                 frame.child(
                     img(SharedString::from(url.to_owned()))
                         .size_full()
+                        .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 )
             })
             .into_any_element()
     }
 
-    fn render_artist_identity_row(&self, detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
+    fn render_artist_follow_controls(&self, cx: &Context<Self>) -> AnyElement {
         let state = self.artist.follow_state;
         let follow_btn = Button::new("artist-follow-public")
             .small()
@@ -77,24 +79,41 @@ impl WorkspaceView {
             follow_btn.primary()
         };
 
+        let (vis_icon, vis_label, vis_tooltip) = match state {
+            crate::pixiv::FollowState::Private => (
+                IconName::Lock,
+                "Private",
+                "Private follow (click to switch to Public)",
+            ),
+            crate::pixiv::FollowState::Public => (
+                IconName::LockOpen,
+                "Public",
+                "Public follow (click to switch to Private)",
+            ),
+            crate::pixiv::FollowState::NotFollowed => {
+                (IconName::Lock, "Private", "Follow privately")
+            }
+        };
         let private_btn = Button::new("artist-follow-private")
             .small()
-            .icon(IconName::Lock)
-            .label("Private")
-            .tooltip(if state.is_private() {
-                "Following privately (click to unfollow)"
-            } else {
-                "Follow privately"
-            })
+            .outline()
+            .icon(vis_icon)
+            .label(vis_label)
+            .tooltip(vis_tooltip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.click_artist_profile_follow(true, cx);
             }));
-        let private_btn = if state.is_private() {
-            private_btn.primary()
-        } else {
-            private_btn.outline()
-        };
 
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .child(follow_btn)
+            .child(private_btn)
+            .into_any_element()
+    }
+
+    fn render_artist_identity_row(&self, detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
         h_flex()
             .w_full()
             .items_center()
@@ -142,14 +161,7 @@ impl WorkspaceView {
                             }),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .child(follow_btn)
-                    .child(private_btn),
-            )
+            .child(self.render_artist_follow_controls(cx))
             .into_any_element()
     }
 
@@ -421,7 +433,13 @@ impl WorkspaceView {
         let is_last = sim_idx.saturating_add(1) == total;
         v_flex()
             .w_full()
-            .child(render_artist_row(preview, followed, "artist-sim", cx))
+            .child(render_artist_row(
+                preview,
+                followed,
+                self.artist.last_artist_tile_px,
+                "artist-sim",
+                cx,
+            ))
             .when(
                 is_last && self.artist.similar_status.is_loading_more(),
                 |col| {

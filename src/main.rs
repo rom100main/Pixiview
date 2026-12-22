@@ -32,6 +32,7 @@ gpui_kit::assets::icon_assets!(
         Image,
         Layers,
         Lock,
+        LockOpen,
         LogOut,
         MessageSquare,
         Pencil,

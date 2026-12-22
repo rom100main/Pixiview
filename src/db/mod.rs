@@ -650,19 +650,22 @@ impl BookmarkStore {
             .map_err(|error| DbError::Query(error.to_string()))
     }
 
-    /// Returns all user-added bookmark tags (`from_bookmark = 1`) ordered from most to least used.
+    /// Returns all user-added bookmark tags (`from_bookmark = 1`) with optional translation,
+    /// ordered from most to least used.
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if query execution fails.
-    pub async fn list_user_bookmark_tags_ranked(&self) -> Result<Vec<(String, u64)>, DbError> {
+    pub async fn list_user_bookmark_tags_ranked(
+        &self,
+    ) -> Result<Vec<(String, Option<String>, u64)>, DbError> {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT t.name, COUNT(*) AS usage_count \
+                "SELECT t.name, t.translated_name, COUNT(*) AS usage_count \
                  FROM illust_tags it \
                  JOIN tags t ON t.id = it.tag_id \
                  WHERE it.from_bookmark = 1 \
-                 GROUP BY t.id, t.name \
+                 GROUP BY t.id, t.name, t.translated_name \
                  ORDER BY usage_count DESC, t.name ASC",
                 (),
             )
@@ -678,10 +681,13 @@ impl BookmarkStore {
             let name: String = row
                 .get(0)
                 .map_err(|error| DbError::Query(error.to_string()))?;
-            let count_i64: i64 = row
+            let translated_name: Option<String> = row
                 .get(1)
                 .map_err(|error| DbError::Query(error.to_string()))?;
-            list.push((name, u64::try_from(count_i64).unwrap_or(0)));
+            let count_i64: i64 = row
+                .get(2)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            list.push((name, translated_name, u64::try_from(count_i64).unwrap_or(0)));
         }
         Ok(list)
     }

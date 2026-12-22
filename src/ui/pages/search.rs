@@ -24,6 +24,7 @@ use crate::pixiv::SearchDateRange;
 use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 use crate::ui::search::SearchTab;
 
@@ -50,30 +51,16 @@ impl WorkspaceView {
         h_flex()
             .w_full()
             .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(if illust_active {
-                        illust_btn.primary()
-                    } else {
-                        illust_btn.ghost()
-                    })
-                    .child(if users_active {
-                        users_btn.primary()
-                    } else {
-                        users_btn.ghost()
-                    }),
-            )
-            .when(!self.search.query.word.is_empty(), |row| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Query: {}", self.search.query.word)),
-                )
+            .gap_2()
+            .child(if illust_active {
+                illust_btn.primary()
+            } else {
+                illust_btn.ghost()
+            })
+            .child(if users_active {
+                users_btn.primary()
+            } else {
+                users_btn.ghost()
             })
             .into_any_element()
     }
@@ -107,6 +94,7 @@ impl WorkspaceView {
                                     .child(
                                         img(SharedString::from(url.clone()))
                                             .size_full()
+                                            .rounded(cx.theme().radius)
                                             .object_fit(ObjectFit::Cover),
                                     ),
                             )
@@ -171,20 +159,12 @@ impl WorkspaceView {
 
         let mut row = h_flex().w_full().flex_wrap().items_center().gap_1p5();
         for (ix, (name, translated)) in pills.into_iter().enumerate() {
-            let label = match translated {
-                Some(en) if !en.eq_ignore_ascii_case(&name) => format!("#{name} · {en}"),
-                _ => format!("#{name}"),
-            };
-            let tag_target = name;
-            row = row.child(
-                Button::new(SharedString::from(format!("related-tag-{ix}")))
-                    .outline()
-                    .xsmall()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_search_tag(&tag_target, window, cx);
-                    })),
-            );
+            row = row.child(render_tag_chip(
+                SharedString::from(format!("related-tag-{ix}")),
+                &name,
+                translated.as_deref(),
+                cx,
+            ));
         }
         Some(row.into_any_element())
     }
@@ -305,13 +285,14 @@ impl WorkspaceView {
             } else {
                 trend.illust.image_urls.square_medium.clone()
             };
+            let radius = cx.theme().radius;
             wrap = wrap.child(
                 div()
                     .id(SharedString::from(format!("trending-tag-{ix}")))
                     .w(px(148.))
                     .h(px(148.))
                     .relative()
-                    .rounded(cx.theme().radius)
+                    .rounded(radius)
                     .overflow_hidden()
                     .bg(cx.theme().muted)
                     .cursor_pointer()
@@ -321,6 +302,7 @@ impl WorkspaceView {
                     .child(
                         img(SharedString::from(thumb))
                             .size_full()
+                            .rounded(radius)
                             .object_fit(ObjectFit::Cover),
                     )
                     .child(
@@ -329,6 +311,7 @@ impl WorkspaceView {
                             .left_0()
                             .right_0()
                             .bottom_0()
+                            .rounded_b(radius)
                             .px_2()
                             .py_1p5()
                             .bg(cx.theme().background.opacity(0.82))
@@ -559,7 +542,13 @@ impl WorkspaceView {
         let is_last = user_idx.saturating_add(1) == total;
         v_flex()
             .w_full()
-            .child(render_artist_row(preview, followed, "search-u", cx))
+            .child(render_artist_row(
+                preview,
+                followed,
+                self.search.last_artist_tile_px,
+                "search-u",
+                cx,
+            ))
             .when(
                 is_last && self.search.users_status.is_loading_more(),
                 |col| {

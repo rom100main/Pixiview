@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
+use super::components::artist_row::artist_row_tile_px;
 use super::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use super::remote::fetch_with_session_refresh;
 use super::{Generation, WorkspaceView};
@@ -76,6 +77,7 @@ pub struct SearchState {
     pub users_error: Option<String>,
     pub users_scroll: ListState,
     pub synced_user_rows: usize,
+    pub last_artist_tile_px: f32,
     pub users_generation: Generation,
     pub users_task: Option<Task<()>>,
 
@@ -116,6 +118,7 @@ impl Default for SearchState {
             users_error: None,
             users_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             synced_user_rows: 0,
+            last_artist_tile_px: 128.0,
             users_generation: Generation::default(),
             users_task: None,
             trending: Arc::from([]),
@@ -158,10 +161,13 @@ impl SearchState {
         }
 
         let user_rows = self.users.len();
-        if user_rows != self.synced_user_rows {
+        let artist_tile = artist_row_tile_px(available_width);
+        let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
+        if user_rows != self.synced_user_rows || artist_tile_changed {
             let old_end = 1_usize.saturating_add(self.synced_user_rows);
             self.users_scroll.splice(1..old_end, user_rows);
             self.synced_user_rows = user_rows;
+            self.last_artist_tile_px = artist_tile;
         }
     }
 

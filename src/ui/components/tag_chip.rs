@@ -1,0 +1,43 @@
+//! Shared clickable tag chip displaying `#tag` with optional greyed English translation.
+use gpui_kit::component::{ActiveTheme, Sizable, button::Button, h_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
+
+use crate::ui::WorkspaceView;
+
+/// Renders a clickable tag pill (`#name` in foreground, optional translation in muted grey)
+/// that opens Search for `name` on click.
+pub fn render_tag_chip(
+    id: SharedString,
+    name: &str,
+    translated_name: Option<&str>,
+    cx: &Context<WorkspaceView>,
+) -> AnyElement {
+    let term = name.to_owned();
+    let translated = translated_name
+        .map(str::trim)
+        .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(name))
+        .map(str::to_owned);
+    let label_text = format!("#{name}");
+    let a11y = translated
+        .as_ref()
+        .map_or_else(|| label_text.clone(), |en| format!("#{name} {en}"));
+
+    Button::new(id)
+        .outline()
+        .xsmall()
+        .accessibility_label(a11y)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_search_tag(&term, window, cx);
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_color(cx.theme().foreground).child(label_text))
+                .when_some(translated, |row, en| {
+                    row.child(div().text_color(cx.theme().muted_foreground).child(en))
+                }),
+        )
+        .into_any_element()
+}

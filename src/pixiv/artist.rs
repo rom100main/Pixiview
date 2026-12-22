@@ -81,12 +81,12 @@ impl FollowState {
     }
 
     /// Computes the next follow state when clicking either the main Follow button
-    /// (`clicked_private = false`) or the dedicated Private follow button (`clicked_private = true`).
+    /// (`clicked_private = false`) or the Public/Private visibility toggle (`clicked_private = true`).
     #[must_use]
     pub const fn transition(self, clicked_private: bool) -> Self {
         if clicked_private {
             match self {
-                Self::Private => Self::NotFollowed,
+                Self::Private => Self::Public,
                 Self::NotFollowed | Self::Public => Self::Private,
             }
         } else {
@@ -321,10 +321,7 @@ mod tests {
             FollowState::Public.transition(false),
             FollowState::NotFollowed
         );
-        assert_eq!(
-            FollowState::Private.transition(true),
-            FollowState::NotFollowed
-        );
+        assert_eq!(FollowState::Private.transition(true), FollowState::Public);
         assert_eq!(
             FollowState::Private.transition(false),
             FollowState::NotFollowed

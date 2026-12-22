@@ -1,5 +1,5 @@
 //! Right sidebar ("last favorites edit panel") for rapid bookmark & tag curation.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{Context, Task, UniformListScrollHandle};
@@ -12,24 +12,53 @@ use crate::sync::illust_to_upsert;
 /// Single row rendered inside the right-sidebar tag list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorTagRow {
+    Spacer,
     SectionHeader(&'static str),
     Tag {
         name: String,
+        translated_name: Option<String>,
         count: Option<u64>,
         selected: bool,
     },
 }
 
+fn clean_translation(name: &str, translated: Option<&str>) -> Option<String> {
+    translated
+        .map(str::trim)
+        .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(name))
+        .map(str::to_owned)
+}
+
 /// Builds the ordered tag editor list:
 /// 1. Currently selected bookmark tags pinned at the top (with `−`).
-/// 2. Section 1: remaining illustration tags (with `+`).
-/// 3. Section 2: remaining user bookmark tags ordered most-to-least (with `+`).
+/// 2. Empty spacer row + Section 1: remaining illustration tags (with `+`).
+/// 3. Empty spacer row + Section 2: remaining user bookmark tags ordered most-to-least (with `+`).
 #[must_use]
 pub fn build_editor_tag_rows(
     selected: &[String],
-    illust_tags: &[String],
-    user_tags: &[(String, u64)],
+    illust_tags: &[(String, Option<String>)],
+    user_tags: &[(String, Option<String>, u64)],
 ) -> Vec<EditorTagRow> {
+    let mut translations: HashMap<&str, &str> = HashMap::new();
+    for (name, translated) in illust_tags {
+        if let Some(en) = translated
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            translations.entry(name.trim()).or_insert(en);
+        }
+    }
+    for (name, translated, _) in user_tags {
+        if let Some(en) = translated
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            translations.entry(name.trim()).or_insert(en);
+        }
+    }
+
     let mut rows = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
@@ -40,6 +69,7 @@ pub fn build_editor_tag_rows(
             if !trimmed.is_empty() && seen.insert(trimmed) {
                 rows.push(EditorTagRow::Tag {
                     name: trimmed.to_owned(),
+                    translated_name: clean_translation(trimmed, translations.get(trimmed).copied()),
                     count: None,
                     selected: true,
                 });
@@ -47,35 +77,60 @@ pub fn build_editor_tag_rows(
         }
     }
 
-    let remaining_illust: Vec<&str> = illust_tags
+    let remaining_illust: Vec<(&str, Option<String>)> = illust_tags
         .iter()
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .filter_map(|(name, translated)| {
+            let trimmed = name.trim();
+            (!trimmed.is_empty() && seen.insert(trimmed)).then(|| {
+                let en = clean_translation(
+                    trimmed,
+                    translated
+                        .as_deref()
+                        .or_else(|| translations.get(trimmed).copied()),
+                );
+                (trimmed, en)
+            })
+        })
         .collect();
     if !remaining_illust.is_empty() {
+        if !rows.is_empty() {
+            rows.push(EditorTagRow::Spacer);
+        }
         rows.push(EditorTagRow::SectionHeader("ILLUSTRATION TAGS"));
-        for name in remaining_illust {
+        for (name, translated_name) in remaining_illust {
             rows.push(EditorTagRow::Tag {
                 name: name.to_owned(),
+                translated_name,
                 count: None,
                 selected: false,
             });
         }
     }
 
-    let remaining_user: Vec<(&str, u64)> = user_tags
+    let remaining_user: Vec<(&str, Option<String>, u64)> = user_tags
         .iter()
-        .filter_map(|(name, count)| {
+        .filter_map(|(name, translated, count)| {
             let trimmed = name.trim();
-            (!trimmed.is_empty() && seen.insert(trimmed)).then_some((trimmed, *count))
+            (!trimmed.is_empty() && seen.insert(trimmed)).then(|| {
+                let en = clean_translation(
+                    trimmed,
+                    translated
+                        .as_deref()
+                        .or_else(|| translations.get(trimmed).copied()),
+                );
+                (trimmed, en, *count)
+            })
         })
         .collect();
     if !remaining_user.is_empty() {
+        if !rows.is_empty() {
+            rows.push(EditorTagRow::Spacer);
+        }
         rows.push(EditorTagRow::SectionHeader("YOUR TAGS"));
-        for (name, count) in remaining_user {
+        for (name, translated_name, count) in remaining_user {
             rows.push(EditorTagRow::Tag {
                 name: name.to_owned(),
+                translated_name,
                 count: Some(count),
                 selected: false,
             });
@@ -91,7 +146,7 @@ pub struct BookmarkEditorState {
     pub is_bookmarked: bool,
     pub restrict: BookmarkRestrict,
     pub selected_tags: Vec<String>,
-    pub user_tags: Arc<[(String, u64)]>,
+    pub user_tags: Arc<[(String, Option<String>, u64)]>,
     pub rows: Arc<[EditorTagRow]>,
     pub loading: bool,
     pub saving: bool,
@@ -126,10 +181,12 @@ impl Default for BookmarkEditorState {
 
 impl BookmarkEditorState {
     pub fn rebuild_rows(&mut self) {
-        let illust_tags: Vec<String> = self
-            .illust
-            .as_ref()
-            .map_or_default(|i| i.tags.iter().map(|t| t.name.clone()).collect());
+        let illust_tags: Vec<(String, Option<String>)> = self.illust.as_ref().map_or_default(|i| {
+            i.tags
+                .iter()
+                .map(|t| (t.name.clone(), t.translated_name.clone()))
+                .collect()
+        });
         self.rows = Arc::from(build_editor_tag_rows(
             &self.selected_tags,
             &illust_tags,
@@ -502,11 +559,14 @@ mod tests {
     #[test]
     fn selected_tags_pin_to_top_and_deduplicate_across_sections() {
         let selected = vec!["fav".to_owned(), "風景".to_owned()];
-        let illust_tags = vec!["風景".to_owned(), "空".to_owned()];
+        let illust_tags = vec![
+            ("風景".to_owned(), Some("scenery".to_owned())),
+            ("空".to_owned(), Some("sky".to_owned())),
+        ];
         let user_tags = vec![
-            ("fav".to_owned(), 50),
-            ("空".to_owned(), 20),
-            ("wallpaper".to_owned(), 10),
+            ("fav".to_owned(), None, 50),
+            ("空".to_owned(), Some("sky".to_owned()), 20),
+            ("wallpaper".to_owned(), Some("wallpaper".to_owned()), 10),
         ];
 
         let rows = build_editor_tag_rows(&selected, &illust_tags, &user_tags);
@@ -516,23 +576,29 @@ mod tests {
                 EditorTagRow::SectionHeader("SELECTED TAGS"),
                 EditorTagRow::Tag {
                     name: "fav".to_owned(),
+                    translated_name: None,
                     count: None,
                     selected: true,
                 },
                 EditorTagRow::Tag {
                     name: "風景".to_owned(),
+                    translated_name: Some("scenery".to_owned()),
                     count: None,
                     selected: true,
                 },
+                EditorTagRow::Spacer,
                 EditorTagRow::SectionHeader("ILLUSTRATION TAGS"),
                 EditorTagRow::Tag {
                     name: "空".to_owned(),
+                    translated_name: Some("sky".to_owned()),
                     count: None,
                     selected: false,
                 },
+                EditorTagRow::Spacer,
                 EditorTagRow::SectionHeader("YOUR TAGS"),
                 EditorTagRow::Tag {
                     name: "wallpaper".to_owned(),
+                    translated_name: None,
                     count: Some(10),
                     selected: false,
                 },

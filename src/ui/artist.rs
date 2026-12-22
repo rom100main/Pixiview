@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
+use super::components::artist_row::artist_row_tile_px;
 use super::remote::{RemoteFeedState, fetch_with_session_refresh};
 use super::search::LoadStatus;
 use super::{Generation, WorkspaceView};
@@ -50,6 +51,7 @@ pub struct ArtistProfileState {
     pub similar_error: Option<String>,
     pub similar_scroll: ListState,
     pub synced_similar_rows: usize,
+    pub last_artist_tile_px: f32,
     pub similar_generation: Generation,
     pub similar_task: Option<Task<()>>,
 }
@@ -76,6 +78,7 @@ impl Default for ArtistProfileState {
             similar_error: None,
             similar_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             synced_similar_rows: 0,
+            last_artist_tile_px: 128.0,
             similar_generation: Generation::default(),
             similar_task: None,
         }
@@ -107,10 +110,13 @@ impl ArtistProfileState {
         self.bookmarks.sync_list(available_width);
 
         let sim_rows = self.similar.len();
-        if sim_rows != self.synced_similar_rows {
+        let artist_tile = artist_row_tile_px(available_width);
+        let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
+        if sim_rows != self.synced_similar_rows || artist_tile_changed {
             let old_end = 1_usize.saturating_add(self.synced_similar_rows);
             self.similar_scroll.splice(1..old_end, sim_rows);
             self.synced_similar_rows = sim_rows;
+            self.last_artist_tile_px = artist_tile;
         }
     }
 

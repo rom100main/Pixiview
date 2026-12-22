@@ -25,15 +25,21 @@ use super::right_panel::EditorTagRow;
 use super::{RIGHT_SIDEBAR_PX, WorkspaceView};
 use crate::pixiv::PixivIllust;
 
+const EDITOR_ROW_HEIGHT_PX: f32 = 30.0;
+
 impl WorkspaceView {
-    fn render_editor_row(index: usize, row: &EditorTagRow, cx: &Context<Self>) -> AnyElement {
+    fn render_editor_row(row: &EditorTagRow, cx: &Context<Self>) -> AnyElement {
         match row {
-            EditorTagRow::SectionHeader(title) => div()
+            EditorTagRow::Spacer => div()
                 .w_full()
-                .h(px(26.))
-                .flex()
-                .items_end()
-                .pb_1()
+                .h(px(EDITOR_ROW_HEIGHT_PX))
+                .into_any_element(),
+            EditorTagRow::SectionHeader(title) => h_flex()
+                .w_full()
+                .h(px(EDITOR_ROW_HEIGHT_PX))
+                .items_center()
+                .pl_1()
+                .pr_4()
                 .text_xs()
                 .font_semibold()
                 .text_color(cx.theme().muted_foreground)
@@ -41,11 +47,13 @@ impl WorkspaceView {
                 .into_any_element(),
             EditorTagRow::Tag {
                 name,
+                translated_name,
                 count,
                 selected,
             } => {
                 let tag_name = name.clone();
-                let btn = Button::new(SharedString::from(format!("editor-tag-btn-{index}")))
+                let btn = Button::new(SharedString::from(format!("editor-tag-btn-{name}")))
+                    .ghost()
                     .xsmall()
                     .icon(if *selected {
                         IconName::Minus
@@ -64,31 +72,43 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_editor_tag(&tag_name, cx);
                     }));
-                let btn = if *selected {
-                    btn.primary()
-                } else {
-                    btn.ghost()
-                };
 
                 h_flex()
                     .w_full()
-                    .h(px(30.))
+                    .h(px(EDITOR_ROW_HEIGHT_PX))
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px_1()
+                    .pl_1()
+                    .pr_4()
                     .border_b_1()
                     .border_color(cx.theme().border.opacity(0.35))
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
+                            .items_center()
+                            .gap_1p5()
                             .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(name.clone()),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .when_some(translated_name.as_ref(), |r, en| {
+                                r.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(en.clone()),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()
@@ -157,16 +177,21 @@ impl WorkspaceView {
 
         let vis_btn = Button::new("editor-toggle-visibility")
             .xsmall()
-            .icon(IconName::Lock)
+            .outline()
+            .icon(if is_private {
+                IconName::Lock
+            } else {
+                IconName::LockOpen
+            })
             .label(if is_private { "Private" } else { "Public" })
+            .tooltip(if is_private {
+                "Private favorite (click to make Public)"
+            } else {
+                "Public favorite (click to make Private)"
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_editor_visibility(cx);
             }));
-        let vis_btn = if is_private {
-            vis_btn.primary()
-        } else {
-            vis_btn.outline()
-        };
 
         let remove_btn = Button::new("editor-remove-favorite")
             .xsmall()
@@ -199,6 +224,7 @@ impl WorkspaceView {
                             .child(
                                 img(SharedString::from(thumb))
                                     .size_full()
+                                    .rounded(cx.theme().radius)
                                     .object_fit(ObjectFit::Cover),
                             ),
                     )
@@ -298,7 +324,7 @@ impl WorkspaceView {
                                 range
                                     .filter_map(|ix| {
                                         let row = this.editor.rows.get(ix)?;
-                                        Some(Self::render_editor_row(ix, row, cx))
+                                        Some(Self::render_editor_row(row, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),

@@ -7,7 +7,6 @@ use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
     avatar::Avatar,
-    badge::Badge,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::Scrollbar,
@@ -23,6 +22,7 @@ use gpui_kit::{
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
+use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::detail::{DetailRightPaneMode, LikeStatus};
 use crate::ui::navigation::Page;
 
@@ -86,6 +86,7 @@ impl WorkspaceView {
                                     .child(
                                         img(SharedString::from(url.clone()))
                                             .w_full()
+                                            .rounded(cx.theme().radius)
                                             .object_fit(ObjectFit::Contain),
                                     )
                                     .when(page_total > 1, |frame| {
@@ -190,22 +191,12 @@ impl WorkspaceView {
     fn render_detail_tags(illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let mut wrap = h_flex().w_full().flex_wrap().gap_1p5();
         for (ix, tag) in illust.tags.iter().enumerate() {
-            let term = tag.name.clone();
-            let label = match &tag.translated_name {
-                Some(en) if !en.is_empty() && !en.eq_ignore_ascii_case(&tag.name) => {
-                    format!("#{} · {en}", tag.name)
-                }
-                _ => format!("#{}", tag.name),
-            };
-            wrap = wrap.child(
-                Button::new(SharedString::from(format!("detail-tag-{ix}")))
-                    .outline()
-                    .xsmall()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_search_tag(&term, window, cx);
-                    })),
-            );
+            wrap = wrap.child(render_tag_chip(
+                SharedString::from(format!("detail-tag-{ix}")),
+                &tag.name,
+                tag.translated_name.as_deref(),
+                cx,
+            ));
         }
         wrap.into_any_element()
     }
@@ -230,7 +221,6 @@ impl WorkspaceView {
             });
 
         if illust.x_restrict > 0 {
-            row = row.child(Badge::new().count(1).dot());
             row = row.child(
                 div()
                     .px_1p5()
@@ -373,6 +363,7 @@ impl WorkspaceView {
             .child(
                 img(SharedString::from(thumb))
                     .size_full()
+                    .rounded(cx.theme().radius)
                     .object_fit(ObjectFit::Cover),
             )
             .child(
