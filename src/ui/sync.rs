@@ -172,12 +172,18 @@ impl WorkspaceView {
                 cx.notify();
                 true
             }
-            SyncProgress::BatchSaved { fetched, new_count } => {
+            SyncProgress::BatchSaved {
+                fetched,
+                new_count,
+                dirty,
+            } => {
                 self.sync.fetched_count = fetched;
                 self.sync.new_count = new_count;
                 self.sync.retry = None;
                 self.sync.countdown_task = None;
-                self.schedule_query(cx);
+                if dirty {
+                    self.schedule_query(cx);
+                }
                 cx.notify();
                 true
             }

@@ -158,11 +158,14 @@ pub async fn sync_bookmark_metadata<A: BookmarkApi>(
 
         let orders = tracker.assign_page(page.illusts.len(), page.next_url.as_deref());
         let (batch, page_new) = build_page_batch(page.illusts, orders, restrict, &mut known_ids);
+        let dirty = !incremental || page_new > 0;
 
-        ctx.store
-            .upsert_bookmarks(&batch)
-            .await
-            .map_err(|error| error.to_string())?;
+        if dirty {
+            ctx.store
+                .upsert_bookmarks(&batch)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
 
         next_url = page.next_url.filter(|url| !url.trim().is_empty());
         if !incremental {
@@ -180,6 +183,7 @@ pub async fn sync_bookmark_metadata<A: BookmarkApi>(
         let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
             fetched: totals.fetched,
             new_count: totals.new_count,
+            dirty,
         });
 
         consecutive_duplicate_pages = if page_new == 0 {
@@ -302,6 +306,7 @@ pub async fn sync_user_bookmark_tags<A: BookmarkApi>(
             let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
                 fetched: totals.fetched,
                 new_count: totals.new_count,
+                dirty: true,
             });
             consecutive_unchanged_pages = 0;
         } else {

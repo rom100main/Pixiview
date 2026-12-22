@@ -9,6 +9,7 @@ mod writes;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use turso::{Builder, Connection, Database};
 
@@ -92,6 +93,15 @@ const SCHEMA_VERIFY_QUERIES: &[&str] = &[
     "SELECT key, value FROM sync_state LIMIT 0",
 ];
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const OPEN_BUSY_RETRY_DELAY: Duration = Duration::from_millis(200);
+const OPEN_BUSY_MAX_ATTEMPTS: u8 = 3;
+
+fn is_transient_lock_error(error: &DbError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("busy") || message.contains("locked")
+}
+
 fn default_db_path() -> Result<PathBuf, DbError> {
     let base = dirs::data_local_dir()
         .ok_or_else(|| DbError::Init("could not locate local app data directory".to_owned()))?;
@@ -135,8 +145,40 @@ impl BookmarkStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| DbError::Init(error.to_string()))?;
         }
-        if let Ok(store) = Self::open_once(path).await {
-            return Ok(store);
+        let mut last_error = None;
+        for attempt in 0..OPEN_BUSY_MAX_ATTEMPTS {
+            match Self::open_once(path).await {
+                Ok(store) => return Ok(store),
+                Err(error)
+                    if is_transient_lock_error(&error)
+                        && attempt.saturating_add(1) < OPEN_BUSY_MAX_ATTEMPTS =>
+                {
+                    eprintln!(
+                        "[pixiview][db] database busy opening {} (attempt {}/{OPEN_BUSY_MAX_ATTEMPTS}): {error}",
+                        path.display(),
+                        attempt.saturating_add(1)
+                    );
+                    tokio::time::sleep(OPEN_BUSY_RETRY_DELAY).await;
+                    last_error = Some(error);
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            if is_transient_lock_error(&error) {
+                eprintln!(
+                    "[pixiview][db] refusing to wipe locked database {}: {error}",
+                    path.display()
+                );
+                return Err(error);
+            }
+            eprintln!(
+                "[pixiview][db] rebuilding unreadable/incompatible database {}: {error}",
+                path.display()
+            );
         }
         remove_db_files(path);
         Self::open_once(path).await
@@ -149,6 +191,9 @@ impl BookmarkStore {
             .await
             .map_err(|error| DbError::Init(error.to_string()))?;
         let store = Self { db: Arc::new(db) };
+        if store.verify_schema().await.is_ok() {
+            return Ok(store);
+        }
         store.init_schema().await?;
         store.verify_schema().await?;
         Ok(store)
@@ -171,9 +216,13 @@ impl BookmarkStore {
     }
 
     fn connect(&self) -> Result<Connection, DbError> {
-        self.db
+        let conn = self
+            .db
             .connect()
-            .map_err(|error| DbError::Init(error.to_string()))
+            .map_err(|error| DbError::Init(error.to_string()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|error| DbError::Init(error.to_string()))?;
+        Ok(conn)
     }
 
     async fn init_schema(&self) -> Result<(), DbError> {

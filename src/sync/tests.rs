@@ -555,3 +555,169 @@ async fn resumes_interrupted_initial_sync_from_saved_cursor_and_web_offset() {
     assert!(res.tags.iter().any(|t| t.name == "tag-page-1"));
     assert!(res.tags.iter().any(|t| t.name == "tag-page-2"));
 }
+
+#[tokio::test]
+async fn closing_during_incremental_fast_sync_keeps_next_launch_incremental() {
+    let dir = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+    let db_path = dir.path().join("pixiview.db");
+
+    // 1. Complete initial full sync on disk
+    {
+        let store = BookmarkStore::open(&db_path)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let initial_api = MockApi::new(
+            vec![Ok(BookmarkPage {
+                illusts: vec![test_illust(1, "One"), test_illust(2, "Two")],
+                next_url: None,
+            })],
+            vec![],
+        )
+        .with_web_pages(
+            vec![Ok(WebBookmarkTagsPage {
+                works_count: 2,
+                total: 2,
+                entries: vec![
+                    WebBookmarkTagEntry {
+                        illust_id: 1,
+                        tags: vec!["fav".to_owned()],
+                    },
+                    WebBookmarkTagEntry {
+                        illust_id: 2,
+                        tags: Vec::new(),
+                    },
+                ],
+            })],
+            vec![],
+        );
+        let (tx, rx) = mpsc::unbounded();
+        run_bookmark_sync(&initial_api, &store, test_session(1), fast_config(), tx).await;
+        let events: Vec<SyncProgress> = rx.collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Completed { .. }))
+        );
+    }
+
+    // 2. Reopen DB, start an incremental fast sync check, and abort mid-flight (app closed)
+    {
+        let store = BookmarkStore::open(&db_path)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let interrupted_api = MockApi::new(
+            vec![
+                Ok(BookmarkPage {
+                    illusts: vec![test_illust(1, "One")],
+                    next_url: Some(
+                        "https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=200"
+                            .to_owned(),
+                    ),
+                }),
+                Err(ApiError::HttpStatus {
+                    code: 503,
+                    detail: None,
+                }),
+            ],
+            vec![],
+        );
+        let (tx, rx) = mpsc::unbounded();
+        run_bookmark_sync(&interrupted_api, &store, test_session(1), fast_config(), tx).await;
+        let events: Vec<SyncProgress> = rx.collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Failed(_)))
+        );
+    }
+
+    // 3. Reopen DB again: must still run incremental fast sync check (NOT full resync)
+    let store = BookmarkStore::open(&db_path)
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert_eq!(
+        store
+            .get_sync_state(FULL_SYNC_COMPLETED_KEY)
+            .await
+            .unwrap_or_else(|_| std::process::abort())
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        store
+            .get_sync_state(WEB_TAGS_FULL_SYNC_COMPLETED_KEY)
+            .await
+            .unwrap_or_else(|_| std::process::abort())
+            .as_deref(),
+        Some("1")
+    );
+
+    let next_api = MockApi::new(
+        vec![
+            Ok(BookmarkPage {
+                illusts: vec![test_illust(1, "One")],
+                next_url: Some(
+                    "https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=200"
+                        .to_owned(),
+                ),
+            }),
+            Ok(BookmarkPage {
+                illusts: vec![test_illust(2, "Two")],
+                next_url: Some(
+                    "https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=100"
+                        .to_owned(),
+                ),
+            }),
+            Ok(BookmarkPage {
+                illusts: vec![test_illust(3, "Should Not Be Reached In Fast Check")],
+                next_url: None,
+            }),
+        ],
+        vec![],
+    )
+    .with_web_pages(
+        vec![
+            Ok(WebBookmarkTagsPage {
+                works_count: 100,
+                total: 500,
+                entries: vec![WebBookmarkTagEntry {
+                    illust_id: 1,
+                    tags: vec!["fav".to_owned()],
+                }],
+            }),
+            Ok(WebBookmarkTagsPage {
+                works_count: 100,
+                total: 500,
+                entries: vec![WebBookmarkTagEntry {
+                    illust_id: 2,
+                    tags: Vec::new(),
+                }],
+            }),
+            Ok(WebBookmarkTagsPage {
+                works_count: 100,
+                total: 500,
+                entries: vec![WebBookmarkTagEntry {
+                    illust_id: 999,
+                    tags: vec!["should-not-be-reached".to_owned()],
+                }],
+            }),
+        ],
+        vec![],
+    );
+
+    let (tx, rx) = mpsc::unbounded();
+    run_bookmark_sync(&next_api, &store, test_session(1), fast_config(), tx).await;
+    let events: Vec<SyncProgress> = rx.collect().await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SyncProgress::Completed {
+            fetched: 2,
+            new_count: 0
+        }
+    )));
+    assert_eq!(next_api.public_pages.lock().ok().map(|g| g.len()), Some(1));
+    assert_eq!(
+        next_api.web_public_pages.lock().ok().map(|g| g.len()),
+        Some(1)
+    );
+}
