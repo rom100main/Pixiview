@@ -90,7 +90,7 @@ fn build_page_batch(
     (batch, page_new)
 }
 
-pub async fn sync_stream<A: BookmarkApi>(
+pub async fn sync_bookmark_metadata<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
     session: &mut AuthSession,
     restrict: BookmarkRestrict,
@@ -215,7 +215,7 @@ fn web_tags_progress_label(scope: &str, offset: usize, total: usize) -> String {
     }
 }
 
-pub async fn sync_web_bookmark_tags<A: BookmarkApi>(
+pub async fn sync_user_bookmark_tags<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
     php_session_id: &PhpSessionId,
     user_id: i64,

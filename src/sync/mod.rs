@@ -21,7 +21,7 @@ use self::state::{
     clear_web_tags_resume_state, ensure_owner_matches, resume_stream_done_key,
     resume_tags_done_key,
 };
-use self::streams::{sync_stream, sync_web_bookmark_tags};
+use self::streams::{sync_bookmark_metadata, sync_user_bookmark_tags};
 use crate::db::BookmarkStore;
 use crate::pixiv::{
     AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivClient,
@@ -176,7 +176,7 @@ async fn run_bookmarks_phase<A: BookmarkApi>(
             .progress_tx
             .unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
         if let PhaseOutcome::ReauthRequired(reason) =
-            sync_stream(ctx, session, restrict, incremental, totals).await?
+            sync_bookmark_metadata(ctx, session, restrict, incremental, totals).await?
         {
             return Ok(PhaseOutcome::ReauthRequired(reason));
         }
@@ -228,7 +228,7 @@ async fn run_web_tags_phase<A: BookmarkApi>(
         let _ = ctx.progress_tx.unbounded_send(SyncProgress::Phase(format!(
             "Syncing {scope} bookmark tags…"
         )));
-        if let PhaseOutcome::ReauthRequired(reason) = sync_web_bookmark_tags(
+        if let PhaseOutcome::ReauthRequired(reason) = sync_user_bookmark_tags(
             ctx,
             php_session_id,
             session.user.id,
