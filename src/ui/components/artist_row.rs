@@ -19,21 +19,21 @@ use crate::ui::WorkspaceView;
 use crate::ui::navigation::Page;
 
 const PREVIEW_THUMB_COUNT: usize = 3;
+const ARTIST_AVATAR_PX: f32 = 64.0;
 const ARTIST_INFO_WIDTH_PX: f32 = 172.0;
 
-/// Computes responsive square tile size for the profile image and 3 preview artworks inside an
-/// [`render_artist_row`] card so all 4 square tiles fit cleanly without overflow.
+/// Computes responsive square tile size for the 3 preview artworks inside an
+/// [`render_artist_row`] card so the avatar, info block, and 3 square tiles fit cleanly.
 #[must_use]
 pub const fn artist_row_tile_px(available_width: f32) -> f32 {
-    // Inner card width: available_width - card horizontal padding (24px) - info col (172px) - gaps (44px)
-    let remaining = available_width - 24.0 - ARTIST_INFO_WIDTH_PX - 44.0;
-    let raw = remaining / 4.0;
+    // Inner card width: available_width - card padding (24px) - avatar (64px) - info col (172px) - gaps (44px)
+    let remaining = available_width - 24.0 - ARTIST_AVATAR_PX - ARTIST_INFO_WIDTH_PX - 44.0;
+    let raw = remaining / 3.0;
     raw.clamp(84.0, 152.0)
 }
 
 fn render_profile_avatar(
     preview: &UserPreview,
-    tile_px: f32,
     id_prefix: &'static str,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
@@ -49,7 +49,7 @@ fn render_profile_avatar(
     div()
         .id(SharedString::from(format!("{id_prefix}-avatar-{user_id}")))
         .relative()
-        .size(px(tile_px))
+        .size(px(ARTIST_AVATAR_PX))
         .flex_shrink_0()
         .rounded_full()
         .overflow_hidden()
@@ -233,7 +233,7 @@ pub fn render_artist_row(
                         .min_w_0()
                         .items_center()
                         .gap_3()
-                        .child(render_profile_avatar(preview, tile_px, id_prefix, cx))
+                        .child(render_profile_avatar(preview, id_prefix, cx))
                         .child(render_artist_info_column(
                             preview,
                             is_followed,
