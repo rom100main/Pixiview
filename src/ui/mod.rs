@@ -7,6 +7,8 @@ mod navigation;
 mod pages;
 mod projection;
 mod remote;
+mod right_panel;
+mod right_panel_view;
 mod shell;
 mod sync;
 mod tag_panel;
@@ -29,6 +31,7 @@ use self::auth::AuthState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::remote::{FeedKind, RemoteFeeds};
+use self::right_panel::BookmarkEditorState;
 use self::sync::SyncState;
 use crate::db::{
     BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
@@ -116,6 +119,7 @@ pub struct WorkspaceView {
     sync: SyncState,
     browse: BrowseState,
     feeds: RemoteFeeds,
+    editor: BookmarkEditorState,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
@@ -168,6 +172,7 @@ impl WorkspaceView {
             sync: SyncState::default(),
             browse: BrowseState::default(),
             feeds: RemoteFeeds::default(),
+            editor: BookmarkEditorState::default(),
             global_search_input,
             search_input,
             tag_search_input,
@@ -206,18 +211,6 @@ impl WorkspaceView {
             Page::Feed => self.ensure_feed_loaded(FeedKind::Feed, cx),
             Page::Bookmarks | Page::Search | Page::IllustDetail(_) | Page::Artist(_) => {}
         }
-    }
-
-    pub(super) fn open_bookmark_editor_by_id(&mut self, illust_id: i64, cx: &mut Context<Self>) {
-        // Replaced with the interactive right favorites-editor sidebar in Milestone 3.
-        self.browse.status = Some(format!("Bookmark editor for #{illust_id} loading in M3."));
-        cx.notify();
-    }
-
-    pub(super) fn on_card_favorite_clicked(&mut self, illust_id: i64, cx: &mut Context<Self>) {
-        // Replaced with bookmark add/detail + right favorites-editor sidebar in Milestone 3.
-        self.browse.status = Some(format!("Favorite toggle for #{illust_id} loading in M3."));
-        cx.notify();
     }
 
     pub(super) fn open_search_query(

@@ -21,6 +21,7 @@ use self::state::{
     clear_web_tags_resume_state, ensure_owner_matches, resume_stream_done_key,
     resume_tags_done_key,
 };
+pub use self::streams::illust_to_upsert;
 use self::streams::{sync_bookmark_metadata, sync_followed_artists, sync_user_bookmark_tags};
 use crate::db::BookmarkStore;
 use crate::pixiv::{

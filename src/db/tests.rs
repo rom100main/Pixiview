@@ -650,3 +650,42 @@ async fn followed_artists_rank_by_local_bookmark_count_descending() {
     // Ren (2, order 80) before Hana (2, order 50), then SynthBot (1), then ZeroWorks (0)
     assert_eq!(ids, vec![(2, 2), (1, 2), (3, 1), (99, 0)]);
 }
+
+#[tokio::test]
+async fn user_bookmark_tags_ranked_and_write_through_mutations() {
+    let store = seeded_store().await;
+    let _ = store
+        .upsert_user_bookmark_tags_batch(&[
+            (101, vec!["fav".to_owned(), "bg".to_owned()]),
+            (102, vec!["fav".to_owned()]),
+        ])
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    // Only user bookmark tags (from_bookmark = 1) appear; illust-only tags like "風景" are excluded
+    let ranked = store
+        .list_user_bookmark_tags_ranked()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert_eq!(ranked, vec![("fav".to_owned(), 2), ("bg".to_owned(), 1)]);
+
+    store
+        .set_bookmark_visibility(101, true)
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    let priv_ids = store
+        .existing_illust_ids(true)
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert!(priv_ids.contains(&101));
+
+    store
+        .delete_bookmark(101)
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    let ranked_after = store
+        .list_user_bookmark_tags_ranked()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    assert_eq!(ranked_after, vec![("fav".to_owned(), 1)]);
+}

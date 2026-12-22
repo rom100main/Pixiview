@@ -1,0 +1,313 @@
+//! Rendering for the right-sidebar favorites & tag editor panel.
+use std::ops::Range;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt;
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    alert::Alert,
+    avatar::Avatar,
+    button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader},
+    h_flex,
+    scroll::Scrollbar,
+    spinner::Spinner,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems, uniform_list,
+};
+
+use super::navigation::Page;
+use super::right_panel::EditorTagRow;
+use super::{RIGHT_SIDEBAR_PX, WorkspaceView};
+use crate::pixiv::PixivIllust;
+
+impl WorkspaceView {
+    fn render_editor_row(index: usize, row: &EditorTagRow, cx: &Context<Self>) -> AnyElement {
+        match row {
+            EditorTagRow::SectionHeader(title) => div()
+                .w_full()
+                .h(px(26.))
+                .flex()
+                .items_end()
+                .pb_1()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(*title)
+                .into_any_element(),
+            EditorTagRow::Tag {
+                name,
+                count,
+                selected,
+            } => {
+                let tag_name = name.clone();
+                let btn = Button::new(SharedString::from(format!("editor-tag-btn-{index}")))
+                    .xsmall()
+                    .icon(if *selected {
+                        IconName::Minus
+                    } else {
+                        IconName::Plus
+                    })
+                    .tooltip(if *selected {
+                        "Remove tag from favorite"
+                    } else {
+                        "Add tag to favorite"
+                    })
+                    .accessibility_label(format!(
+                        "{} tag {name}",
+                        if *selected { "Remove" } else { "Add" }
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_editor_tag(&tag_name, cx);
+                    }));
+                let btn = if *selected {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                };
+
+                h_flex()
+                    .w_full()
+                    .h(px(30.))
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.35))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .when_some(*count, |r, c| {
+                                r.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(c.to_string()),
+                                )
+                            })
+                            .child(btn),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_editor_artist_chip(illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
+        let artist_id = illust.user.id;
+        h_flex()
+            .id("editor-artist")
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.navigate_to(Page::Artist(artist_id), cx);
+            }))
+            .child(
+                Avatar::new()
+                    .size(rems(1.1))
+                    .flex_shrink_0()
+                    .name(illust.user.name.clone())
+                    .placeholder(IconName::UserRound)
+                    .when_some(
+                        illust.user.profile_image_urls.medium.as_deref(),
+                        |avatar, url| avatar.src(SharedString::from(url.to_owned())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(illust.user.name.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn render_editor_illust_header(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
+        let illust_id = illust.id;
+        let thumb = if illust.image_urls.square_medium.is_empty() {
+            illust.image_urls.medium.clone()
+        } else {
+            illust.image_urls.square_medium.clone()
+        };
+        let is_private = self.editor.restrict.is_private();
+
+        let vis_btn = Button::new("editor-toggle-visibility")
+            .xsmall()
+            .icon(IconName::Lock)
+            .label(if is_private { "Private" } else { "Public" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_editor_visibility(cx);
+            }));
+        let vis_btn = if is_private {
+            vis_btn.primary()
+        } else {
+            vis_btn.outline()
+        };
+
+        let remove_btn = Button::new("editor-remove-favorite")
+            .xsmall()
+            .ghost()
+            .label("Remove")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.remove_editor_bookmark(cx);
+            }));
+
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("editor-thumb")
+                            .size_12()
+                            .flex_shrink_0()
+                            .rounded(cx.theme().radius)
+                            .overflow_hidden()
+                            .bg(cx.theme().muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate_to(Page::IllustDetail(illust_id), cx);
+                            }))
+                            .child(
+                                img(SharedString::from(thumb))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("editor-title")
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.navigate_to(Page::IllustDetail(illust_id), cx);
+                                    }))
+                                    .child(illust.title.clone()),
+                            )
+                            .child(Self::render_editor_artist_chip(illust, cx)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(vis_btn)
+                    .when(self.editor.is_bookmarked, |r| r.child(remove_btn)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_right_sidebar(&self, cx: &Context<Self>) -> AnyElement {
+        let mut panel = v_flex()
+            .w(px(RIGHT_SIDEBAR_PX))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .p_3()
+            .gap_3();
+
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Favorites editor"),
+                )
+                .when(self.editor.loading || self.editor.saving, |row| {
+                    row.child(Spinner::new().small().color(cx.theme().primary))
+                }),
+        );
+
+        if let Some(error) = &self.editor.error {
+            panel = panel.child(Alert::error("editor-error", error.clone()));
+        }
+
+        let Some(illust) = &self.editor.illust else {
+            return panel
+                .child(
+                    Empty::new().p_2().header(
+                        EmptyHeader::new().description(EmptyDescription::new().child(
+                            "Click the heart on any artwork or Edit on a bookmark to organize its tags here.",
+                        )),
+                    ),
+                )
+                .into_any_element();
+        };
+
+        let row_count = self.editor.rows.len();
+        panel
+            .child(self.render_editor_illust_header(illust, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "editor-tag-list",
+                            row_count,
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range
+                                    .filter_map(|ix| {
+                                        let row = this.editor.rows.get(ix)?;
+                                        Some(Self::render_editor_row(ix, row, cx))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.editor.scroll)
+                        .size_full(),
+                    )
+                    .child(Scrollbar::vertical(&self.editor.scroll)),
+            )
+            .into_any_element()
+    }
+}

@@ -255,7 +255,12 @@ impl WorkspaceView {
                     .await
                     .map(Arc::from)
                     .map_err(|error| error.to_string())?;
-                Ok::<_, String>((index, followed))
+                let user_tags = store
+                    .list_user_bookmark_tags_ranked()
+                    .await
+                    .map(Arc::from)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((index, followed, user_tags))
             })
             .await
             .and_then(|inner| inner);
@@ -265,9 +270,11 @@ impl WorkspaceView {
                     return;
                 }
                 match result {
-                    Ok((index, followed)) => {
+                    Ok((index, followed, user_tags)) => {
                         this.browse.index = Some(index);
                         this.browse.followed_artists = followed;
+                        this.editor.user_tags = user_tags;
+                        this.editor.rebuild_rows();
                         this.browse.status = None;
                         this.apply_grid_filter(false, cx);
                     }

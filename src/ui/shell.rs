@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use super::navigation::Page;
 use super::remote::FeedKind;
-use super::{LEFT_SIDEBAR_PX, RIGHT_SIDEBAR_PX, WorkspaceView};
+use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
 
 impl WorkspaceView {
@@ -296,32 +296,6 @@ impl WorkspaceView {
         side.into_any_element()
     }
 
-    fn right_sidebar(cx: &Context<Self>) -> AnyElement {
-        v_flex()
-            .w(px(RIGHT_SIDEBAR_PX))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .p_4()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child("Favorites editor"),
-            )
-            .child(Empty::new().p_2().header(EmptyHeader::new().description(
-                EmptyDescription::new().child(
-                    "Favorite an artwork or click Edit on a bookmark to organize its tags here.",
-                ),
-            )))
-            .into_any_element()
-    }
-
     fn render_placeholder_page(
         title: &'static str,
         description: String,
@@ -422,7 +396,7 @@ impl WorkspaceView {
                         .min_h_0()
                         .child(self.active_page_content(cx)),
                 )
-                .child(Self::right_sidebar(cx))
+                .child(self.render_right_sidebar(cx))
                 .into_any_element();
         }
 

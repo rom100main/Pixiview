@@ -534,4 +534,112 @@ impl BookmarkStore {
         }
         Ok(list)
     }
+
+    /// Removes a single illustration and its tag links from the local bookmark store.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_bookmark(&self, illust_id: i64) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let r1 = conn
+            .execute("DELETE FROM illust_tags WHERE illust_id = ?1", [illust_id])
+            .await;
+        let r2 = if r1.is_ok() {
+            conn.execute("DELETE FROM illusts WHERE id = ?1", [illust_id])
+                .await
+        } else {
+            r1
+        };
+        match r2 {
+            Ok(_) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(DbError::Query(error.to_string()))
+            }
+        }
+    }
+
+    /// Updates `bookmark_private` for a locally stored illustration.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn set_bookmark_visibility(
+        &self,
+        illust_id: i64,
+        private: bool,
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute(
+            "UPDATE illusts SET bookmark_private = ?1 WHERE id = ?2",
+            (i64::from(private), illust_id),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Returns the highest stored `bookmark_order` (used to place newly added bookmarks at the top).
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn max_bookmark_order(&self) -> Result<i64, DbError> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query("SELECT COALESCE(MAX(bookmark_order), 0) FROM illusts", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?
+        else {
+            return Ok(0);
+        };
+        row.get(0)
+            .map_err(|error| DbError::Query(error.to_string()))
+    }
+
+    /// Returns all user-added bookmark tags (`from_bookmark = 1`) ordered from most to least used.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if query execution fails.
+    pub async fn list_user_bookmark_tags_ranked(&self) -> Result<Vec<(String, u64)>, DbError> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT t.name, COUNT(*) AS usage_count \
+                 FROM illust_tags it \
+                 JOIN tags t ON t.id = it.tag_id \
+                 WHERE it.from_bookmark = 1 \
+                 GROUP BY t.id, t.name \
+                 ORDER BY usage_count DESC, t.name ASC",
+                (),
+            )
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let mut list = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?
+        {
+            let name: String = row
+                .get(0)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            let count_i64: i64 = row
+                .get(1)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            list.push((name, u64::try_from(count_i64).unwrap_or(0)));
+        }
+        Ok(list)
+    }
 }

@@ -1,4 +1,5 @@
 //! Pixiv HTTP image proxy, domain types, and async API client.
+mod actions;
 mod browse;
 mod client;
 mod image_http;

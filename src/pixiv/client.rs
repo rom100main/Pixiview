@@ -179,51 +179,7 @@ impl PixivClient {
             )
             .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
         };
-
-        let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
-            .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
-        let runtime = shared_tokio_runtime()?;
-        let client = self.http.clone();
-        let url_display = url.to_string();
-        let url_for_err = url_display.clone();
-
-        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
-            let response = client
-                .get(url)
-                .header(AUTHORIZATION, auth_header)
-                .header(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"))
-                .send()
-                .await
-                .map_err(|error| {
-                    eprintln!("[pixiview][api] GET {url_for_err} transport error: {error}");
-                    ApiError::from_reqwest(&error)
-                })?;
-            let status = response.status().as_u16();
-            let retry_after = parse_retry_after(response.headers());
-            let body = response
-                .text()
-                .await
-                .map_err(|error| ApiError::from_reqwest(&error))?;
-            Ok::<_, ApiError>((status, retry_after, body))
-        }))
-        .await
-        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
-
-        if !(200..300).contains(&status) {
-            eprintln!(
-                "[pixiview][api] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
-                body_snippet(&body)
-            );
-            return Err(classify_http_error(status, retry_after, &body));
-        }
-
-        serde_json::from_str(&body).map_err(|error| {
-            eprintln!(
-                "[pixiview][api] GET {url_display} -> JSON decode error: {error} body={}",
-                body_snippet(&body)
-            );
-            ApiError::Decode
-        })
+        self.get_app_api_json(access_token, url).await
     }
 
     /// Fetches a single page of users followed by `user_id` (`public` or `private`),
@@ -303,6 +259,53 @@ impl PixivClient {
             );
             ApiError::Decode
         })
+    }
+
+    pub(super) async fn post_app_api_form(
+        &self,
+        access_token: &AccessToken,
+        url: &str,
+        params: Vec<(&'static str, String)>,
+    ) -> Result<(), ApiError> {
+        let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
+            .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
+        let runtime = shared_tokio_runtime()?;
+        let client = self.http.clone();
+        let url_owned = url.to_owned();
+        let url_for_err = url_owned.clone();
+
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .post(&url_owned)
+                .header(AUTHORIZATION, auth_header)
+                .header(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"))
+                .form(&params)
+                .send()
+                .await
+                .map_err(|error| {
+                    eprintln!("[pixiview][api] POST {url_for_err} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][api] POST {url} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
+            return Err(classify_http_error(status, retry_after, &body));
+        }
+
+        Ok(())
     }
 
     /// Fetches up to `limit` (100) bookmarked illustrations and their inline user-added `bookmarkTags`

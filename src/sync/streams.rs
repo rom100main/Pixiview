@@ -14,7 +14,7 @@ use crate::pixiv::{
 
 const WEB_AJAX_PAGE_LIMIT: usize = 100;
 
-fn illust_to_upsert(
+pub fn illust_to_upsert(
     illust: PixivIllust,
     bookmark_private: bool,
     bookmark_order: i64,
