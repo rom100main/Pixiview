@@ -4,10 +4,11 @@
 )]
 
 mod auth;
-mod db;
 mod pixiv;
 mod sync;
 mod ui;
+
+use pixiview::db;
 
 use std::sync::Arc;
 

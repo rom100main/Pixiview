@@ -10,6 +10,10 @@ publish = false
 name = "pixiview"
 path = "src/main.rs"
 
+[[bench]]
+name = "query_bench"
+harness = false
+
 [dependencies]
 base64 = "0.23.1"
 dirs = "7.0.0"
