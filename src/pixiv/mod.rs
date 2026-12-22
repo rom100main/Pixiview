@@ -2,6 +2,7 @@
 mod actions;
 mod browse;
 mod client;
+mod detail;
 mod image_http;
 mod parse;
 mod runtime;
@@ -11,6 +12,10 @@ mod types;
 
 pub use browse::{FollowRestrict, RankingMode};
 pub use client::PixivClient;
+pub use detail::{
+    ArtistNeighbors, CommentsPage, IllustComment, UserWorkType, extract_illust_page_urls,
+    select_artist_neighbors,
+};
 pub use image_http::PixivHttpClient;
 pub use runtime::{run_blocking_init, run_on_tokio, sleep_abortable};
 pub use search::{

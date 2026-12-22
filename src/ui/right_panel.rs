@@ -153,11 +153,27 @@ impl BookmarkEditorState {
 }
 
 impl WorkspaceView {
+    /// Returns the effective bookmarked state for `illust_id`, checking the active editor
+    /// first so immediate favorites/removals reflect right away.
+    #[must_use]
+    pub fn is_illust_bookmarked(&self, illust_id: i64, api_hint: bool) -> bool {
+        if self.editor.illust.as_ref().map(|i| i.id) == Some(illust_id) {
+            return self.editor.is_bookmarked;
+        }
+        api_hint
+    }
+
     pub(super) fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        if let Some(detail) = &self.detail.illust
+            && detail.id == illust_id
+        {
+            return Some(detail.clone());
+        }
         for slice in [
             &self.feeds.home.illusts,
             &self.feeds.rankings.illusts,
             &self.feeds.feed.illusts,
+            &self.search.visible_illusts,
         ] {
             if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
                 return Some(found.clone());
@@ -167,6 +183,11 @@ impl WorkspaceView {
     }
 
     pub(super) fn set_remote_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) {
+        if let Some(detail) = &mut self.detail.illust
+            && detail.id == illust_id
+        {
+            detail.is_bookmarked = bookmarked;
+        }
         for feed in [
             &mut self.feeds.home,
             &mut self.feeds.rankings,
@@ -181,6 +202,14 @@ impl WorkspaceView {
                 }
                 feed.illusts = Arc::from(updated);
             }
+        }
+        if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
+            for item in &mut self.search.raw_illusts {
+                if item.id == illust_id {
+                    item.is_bookmarked = bookmarked;
+                }
+            }
+            self.search.recompute_visible_illusts();
         }
     }
 

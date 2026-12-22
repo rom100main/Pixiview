@@ -324,11 +324,7 @@ impl WorkspaceView {
             Page::Rankings => self.render_remote_feed_page(FeedKind::Rankings, cx),
             Page::Feed => self.render_remote_feed_page(FeedKind::Feed, cx),
             Page::Search => self.render_search_page(cx),
-            Page::IllustDetail(id) => Self::render_placeholder_page(
-                "Illustration",
-                format!("Illustration #{id} detail view coming in Milestone 5."),
-                cx,
-            ),
+            Page::IllustDetail(_) => self.render_illust_detail_page(cx),
             Page::Artist(id) => Self::render_placeholder_page(
                 "Artist Profile",
                 format!("Artist #{id} profile view coming in Milestone 6."),
@@ -490,6 +486,7 @@ impl Render for WorkspaceView {
         self.sync_content_list(window);
         self.sync_remote_lists(window);
         self.sync_search_lists(window);
+        self.sync_detail_lists();
         v_flex()
             .relative()
             .size_full()

@@ -1,6 +1,7 @@
 //! Desktop UI workspace composed of isolated GPUI entities and pure modules.
 mod auth;
 mod components;
+mod detail;
 mod filters;
 mod grid;
 mod navigation;
@@ -30,6 +31,7 @@ use gpui_kit::{
 };
 
 use self::auth::AuthState;
+use self::detail::IllustDetailState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::remote::{FeedKind, RemoteFeeds};
@@ -125,6 +127,7 @@ pub struct WorkspaceView {
     feeds: RemoteFeeds,
     search: SearchState,
     search_controls: SearchControls,
+    detail: IllustDetailState,
     editor: BookmarkEditorState,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
@@ -183,6 +186,7 @@ impl WorkspaceView {
             feeds: RemoteFeeds::default(),
             search: SearchState::default(),
             search_controls,
+            detail: IllustDetailState::default(),
             editor: BookmarkEditorState::default(),
             global_search_input,
             search_input,
@@ -228,7 +232,8 @@ impl WorkspaceView {
                     self.execute_current_search(cx);
                 }
             }
-            Page::Bookmarks | Page::IllustDetail(_) | Page::Artist(_) => {}
+            Page::IllustDetail(illust_id) => self.load_illust_detail(illust_id, cx),
+            Page::Bookmarks | Page::Artist(_) => {}
         }
     }
 

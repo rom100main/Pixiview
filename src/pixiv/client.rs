@@ -1,8 +1,10 @@
 //! Async Pixiv OAuth, App API, and Web Ajax client backed by `reqwest`.
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{
-    ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, COOKIE, HeaderMap, HeaderValue, REFERER, USER_AGENT,
+    ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER,
+    USER_AGENT,
 };
 use url::Url;
 
@@ -34,6 +36,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct PixivClient {
     http: reqwest::Client,
     web_http: reqwest::Client,
+    csrf_token: Arc<Mutex<Option<String>>>,
 }
 
 impl PixivClient {
@@ -69,7 +72,27 @@ impl PixivClient {
             .build()
             .map_err(|error| ApiError::from_reqwest(&error))?;
 
-        Ok(Self { http, web_http })
+        Ok(Self {
+            http,
+            web_http,
+            csrf_token: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    pub(super) fn cached_csrf_token(&self) -> Option<String> {
+        self.csrf_token.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub(super) fn store_csrf_token(&self, token: String) {
+        if let Ok(mut guard) = self.csrf_token.lock() {
+            *guard = Some(token);
+        }
+    }
+
+    pub(super) fn clear_csrf_token(&self) {
+        if let Ok(mut guard) = self.csrf_token.lock() {
+            *guard = None;
+        }
     }
 
     async fn post_oauth_form(
@@ -390,6 +413,63 @@ impl PixivClient {
         if !(200..300).contains(&status) {
             eprintln!(
                 "[pixiview][web-ajax] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
+            return Err(classify_http_error(status, retry_after, &body));
+        }
+
+        Ok(body)
+    }
+
+    pub(super) async fn post_web_ajax_json(
+        &self,
+        php_session_id: &PhpSessionId,
+        csrf_token: &str,
+        url: &str,
+        referer: &str,
+        json_body: String,
+    ) -> Result<String, ApiError> {
+        let cookie_header =
+            HeaderValue::from_str(&format!("PHPSESSID={}", php_session_id.as_str()))
+                .map_err(|_| ApiError::ProtocolViolation("invalid PHPSESSID header"))?;
+        let referer_header = HeaderValue::from_str(referer)
+            .map_err(|_| ApiError::ProtocolViolation("invalid referer header"))?;
+        let csrf_header = HeaderValue::from_str(csrf_token)
+            .map_err(|_| ApiError::ProtocolViolation("invalid csrf token header"))?;
+
+        let runtime = shared_tokio_runtime()?;
+        let client = self.web_http.clone();
+        let url_owned = url.to_owned();
+        let url_for_err = url_owned.clone();
+
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .post(&url_owned)
+                .header(COOKIE, cookie_header)
+                .header(REFERER, referer_header)
+                .header("x-csrf-token", csrf_header)
+                .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+                .body(json_body)
+                .send()
+                .await
+                .map_err(|error| {
+                    eprintln!("[pixiview][web-ajax] POST {url_for_err} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][web-ajax] POST {url} -> HTTP {status} (retry_after={retry_after:?}) body={}",
                 body_snippet(&body)
             );
             return Err(classify_http_error(status, retry_after, &body));
