@@ -178,6 +178,7 @@ impl WorkspaceView {
         }
         self.auth.session = Some(session);
         self.schedule_index_reload(cx);
+        self.on_page_entered(cx);
         self.start_sync(cx);
     }
 
@@ -222,6 +223,7 @@ impl WorkspaceView {
         self.browse.search_debounce_task = None;
         self.browse.index_generation.advance();
         self.browse.followed_artists = std::sync::Arc::from([]);
+        self.feeds.clear_all();
         self.nav.history.clear();
 
         if let Some(login) = &mut self.auth.login {

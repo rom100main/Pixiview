@@ -1,9 +1,12 @@
 //! Desktop UI workspace composed of isolated GPUI entities and pure modules.
 mod auth;
+mod components;
 mod filters;
 mod grid;
 mod navigation;
+mod pages;
 mod projection;
+mod remote;
 mod shell;
 mod sync;
 mod tag_panel;
@@ -25,6 +28,7 @@ use gpui_kit::{
 use self::auth::AuthState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use self::remote::{FeedKind, RemoteFeeds};
 use self::sync::SyncState;
 use crate::db::{
     BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
@@ -63,7 +67,7 @@ struct NavState {
 impl Default for NavState {
     fn default() -> Self {
         Self {
-            page: Page::Bookmarks,
+            page: Page::Home,
             global_query: String::new(),
             history: NavigationHistory::default(),
         }
@@ -111,6 +115,7 @@ pub struct WorkspaceView {
     auth: AuthState,
     sync: SyncState,
     browse: BrowseState,
+    feeds: RemoteFeeds,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
@@ -162,6 +167,7 @@ impl WorkspaceView {
             auth: AuthState::default(),
             sync: SyncState::default(),
             browse: BrowseState::default(),
+            feeds: RemoteFeeds::default(),
             global_search_input,
             search_input,
             tag_search_input,
@@ -189,6 +195,28 @@ impl WorkspaceView {
         let snapshot = self.current_snapshot();
         self.nav.history.push(snapshot);
         self.nav.page = page;
+        self.on_page_entered(cx);
+        cx.notify();
+    }
+
+    pub(super) fn on_page_entered(&mut self, cx: &mut Context<Self>) {
+        match self.nav.page {
+            Page::Home => self.ensure_feed_loaded(FeedKind::Home, cx),
+            Page::Rankings => self.ensure_feed_loaded(FeedKind::Rankings, cx),
+            Page::Feed => self.ensure_feed_loaded(FeedKind::Feed, cx),
+            Page::Bookmarks | Page::Search | Page::IllustDetail(_) | Page::Artist(_) => {}
+        }
+    }
+
+    pub(super) fn open_bookmark_editor_by_id(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+        // Replaced with the interactive right favorites-editor sidebar in Milestone 3.
+        self.browse.status = Some(format!("Bookmark editor for #{illust_id} loading in M3."));
+        cx.notify();
+    }
+
+    pub(super) fn on_card_favorite_clicked(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+        // Replaced with bookmark add/detail + right favorites-editor sidebar in Milestone 3.
+        self.browse.status = Some(format!("Favorite toggle for #{illust_id} loading in M3."));
         cx.notify();
     }
 
@@ -225,6 +253,7 @@ impl WorkspaceView {
         self.global_search_input.update(cx, |input, cx| {
             input.set_value(target.global_query, window, cx);
         });
+        self.on_page_entered(cx);
         cx.notify();
     }
 

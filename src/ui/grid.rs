@@ -2,7 +2,6 @@
 //! with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
 use std::time::Instant;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme,
     alert::Alert,
@@ -14,55 +13,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, list, px,
-};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, list, px};
 
 use super::WorkspaceView;
-use super::navigation::Page;
+use super::components::illust_card::{CardData, CardOptions, render_illust_card};
 use super::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
-use crate::db::IllustCard;
 
 impl WorkspaceView {
-    fn render_illust_card(illust: &IllustCard, tile_px: f32, cx: &Context<Self>) -> AnyElement {
-        let image_url = SharedString::from(illust.square_medium_url.clone());
-        let illust_id = illust.id;
-        let radius = cx.theme().radius;
-
-        div()
-            .id(SharedString::from(format!("bookmark-card-{illust_id}")))
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h(px(tile_px))
-            .rounded(radius)
-            .overflow_hidden()
-            .bg(cx.theme().muted)
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.navigate_to(Page::IllustDetail(illust_id), cx);
-            }))
-            .child(
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .items_center()
-                    .justify_center()
-                    .text_color(cx.theme().muted_foreground.opacity(0.45))
-                    .child(IconName::Image),
-            )
-            .child(
-                img(image_url)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover),
-            )
-            .into_any_element()
-    }
-
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let range = row_slice_range(row_index, self.browse.illust_indices.len());
         let rendered_count = range.len();
@@ -78,7 +35,13 @@ impl WorkspaceView {
         ) {
             for &illust_idx in slice {
                 if let Some(illust) = index.illust(illust_idx) {
-                    row = row.child(Self::render_illust_card(illust, tile_px, cx));
+                    let data = CardData::from_local(illust);
+                    row = row.child(render_illust_card(
+                        &data,
+                        tile_px,
+                        CardOptions::BOOKMARKS,
+                        cx,
+                    ));
                 }
             }
         }

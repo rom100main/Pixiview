@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 
 use super::navigation::Page;
+use super::remote::FeedKind;
 use super::{LEFT_SIDEBAR_PX, RIGHT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
 
@@ -345,22 +346,9 @@ impl WorkspaceView {
     fn active_page_content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.nav.page {
             Page::Bookmarks => self.render_scrollable_workspace(cx),
-            Page::Home => Self::render_placeholder_page(
-                "Home — Discovery",
-                "Discovery feed coming in Milestone 2.".to_owned(),
-                cx,
-            ),
-            Page::Rankings => Self::render_placeholder_page(
-                "Rankings",
-                "Daily, weekly, monthly, original, rookie, AI, male/female & R-18 rankings coming in Milestone 2."
-                    .to_owned(),
-                cx,
-            ),
-            Page::Feed => Self::render_placeholder_page(
-                "Feed",
-                "Following artists feed coming in Milestone 2.".to_owned(),
-                cx,
-            ),
+            Page::Home => self.render_remote_feed_page(FeedKind::Home, cx),
+            Page::Rankings => self.render_remote_feed_page(FeedKind::Rankings, cx),
+            Page::Feed => self.render_remote_feed_page(FeedKind::Feed, cx),
             Page::Search => Self::render_placeholder_page(
                 "Search",
                 if self.nav.global_query.is_empty() {
@@ -463,6 +451,7 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_content_list(window);
+        self.sync_remote_lists(window);
         v_flex()
             .size_full()
             .bg(cx.theme().background)
