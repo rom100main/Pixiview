@@ -94,64 +94,82 @@ fn append_checkbox_clauses(builder: &mut WhereBuilder, filter: &FilterState) {
 fn append_search_clauses(builder: &mut WhereBuilder, search_query: &str) {
     for term in search_query.split_whitespace() {
         let pattern = escape_like(&term.to_lowercase());
-        let p_title = builder.push_param(pattern.clone());
-        let p_caption = builder.push_param(pattern.clone());
-        let p_user_name = builder.push_param(pattern.clone());
-        let p_user_acct = builder.push_param(pattern.clone());
+        let p_text = builder.push_param(pattern.clone());
         let p_tag_name = builder.push_param(pattern.clone());
         let p_tag_trans = builder.push_param(pattern);
 
         builder.push_clause(format!(
-            "(lower(i.title) LIKE ?{p_title} ESCAPE '\\' \
-             OR lower(i.caption) LIKE ?{p_caption} ESCAPE '\\' \
-             OR lower(u.name) LIKE ?{p_user_name} ESCAPE '\\' \
-             OR lower(u.account) LIKE ?{p_user_acct} ESCAPE '\\' \
+            "(i.search_text LIKE ?{p_text} ESCAPE '\\' \
              OR EXISTS (\
                  SELECT 1 FROM illust_tags it \
                  JOIN tags t ON t.id = it.tag_id \
                  WHERE it.illust_id = i.id \
-                   AND (lower(t.name) LIKE ?{p_tag_name} ESCAPE '\\' \
-                        OR lower(COALESCE(t.translated_name, '')) LIKE ?{p_tag_trans} ESCAPE '\\')\
+                   AND (t.name_lower LIKE ?{p_tag_name} ESCAPE '\\' \
+                        OR COALESCE(t.translated_name_lower, '') LIKE ?{p_tag_trans} ESCAPE '\\')\
              ))"
         ));
     }
 }
 
-fn append_tag_clauses(builder: &mut WhereBuilder, filter: &FilterState) {
-    for tag in &filter.include_tags {
-        let idx = builder.push_param(tag.clone());
+async fn resolve_tag_ids(
+    conn: &Connection,
+    names: &[String],
+) -> Result<HashMap<String, i64>, DbError> {
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut placeholders = Vec::with_capacity(names.len());
+    let mut params = Vec::with_capacity(names.len());
+    for (idx, name) in names.iter().enumerate() {
+        let param_idx = idx.saturating_add(1);
+        placeholders.push(format!("?{param_idx}"));
+        params.push(Value::from(name.clone()));
+    }
+    let sql = format!(
+        "SELECT id, name FROM tags WHERE name IN ({})",
+        placeholders.join(", ")
+    );
+    let mut rows = conn
+        .query(&sql, params_from_iter(params))
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+
+    let mut map = HashMap::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?
+    {
+        let id: i64 = row
+            .get(0)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let name: String = row
+            .get(1)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        map.insert(name, id);
+    }
+    Ok(map)
+}
+
+fn append_tag_id_clauses(builder: &mut WhereBuilder, include_ids: &[i64], exclude_ids: &[i64]) {
+    for &tag_id in include_ids {
+        let idx = builder.push_param(tag_id);
         builder.push_clause(format!(
-            "EXISTS (\
-                SELECT 1 FROM illust_tags it \
-                JOIN tags t ON t.id = it.tag_id \
-                WHERE it.illust_id = i.id AND t.name = ?{idx}\
-            )"
+            "EXISTS (SELECT 1 FROM illust_tags it WHERE it.illust_id = i.id AND it.tag_id = ?{idx})"
         ));
     }
 
-    if !filter.exclude_tags.is_empty() {
-        let mut placeholders = Vec::with_capacity(filter.exclude_tags.len());
-        for tag in &filter.exclude_tags {
-            let idx = builder.push_param(tag.clone());
+    if !exclude_ids.is_empty() {
+        let mut placeholders = Vec::with_capacity(exclude_ids.len());
+        for &tag_id in exclude_ids {
+            let idx = builder.push_param(tag_id);
             placeholders.push(format!("?{idx}"));
         }
         builder.push_clause(format!(
-            "NOT EXISTS (\
-                SELECT 1 FROM illust_tags it \
-                JOIN tags t ON t.id = it.tag_id \
-                WHERE it.illust_id = i.id AND t.name IN ({})\
-            )",
+            "NOT EXISTS (SELECT 1 FROM illust_tags it WHERE it.illust_id = i.id AND it.tag_id IN ({}))",
             placeholders.join(", ")
         ));
     }
-}
-
-fn build_filter_where(filter: &FilterState) -> (String, Vec<Value>) {
-    let mut builder = WhereBuilder::new();
-    append_checkbox_clauses(&mut builder, filter);
-    append_search_clauses(&mut builder, &filter.search_query);
-    append_tag_clauses(&mut builder, filter);
-    builder.finish()
 }
 
 fn matches_tag_search(name: &str, translated_name: Option<&str>, query: &str) -> bool {
@@ -175,7 +193,6 @@ async fn query_illusts(
         "SELECT i.id, i.title, i.square_medium_url, i.bookmark_private, \
                 i.x_restrict, i.illust_ai_type, i.page_count \
          FROM illusts i \
-         JOIN users u ON u.id = i.user_id \
          WHERE {where_sql} \
          ORDER BY {order_by}"
     );
@@ -264,6 +281,41 @@ async fn fetch_active_tag_translations(
     Ok(translations)
 }
 
+async fn empty_workspace_result(
+    conn: &Connection,
+    filter: &FilterState,
+) -> Result<WorkspaceQueryResult, DbError> {
+    let active: Vec<String> = filter
+        .include_tags
+        .iter()
+        .chain(filter.exclude_tags.iter())
+        .cloned()
+        .collect();
+    let translations = fetch_active_tag_translations(conn, &active).await?;
+    let tags = active
+        .into_iter()
+        .filter_map(|name| {
+            let translated_name = translations.get(&name).cloned().flatten();
+            matches_tag_search(&name, translated_name.as_deref(), &filter.tag_search_query).then(
+                || {
+                    let state = filter.tag_state(&name);
+                    TagRow {
+                        name,
+                        translated_name,
+                        count: 0,
+                        state,
+                    }
+                },
+            )
+        })
+        .collect();
+    Ok(WorkspaceQueryResult {
+        illusts: Vec::new(),
+        tags,
+        total_count: 0,
+    })
+}
+
 async fn query_dynamic_tags(
     conn: &Connection,
     where_sql: &str,
@@ -280,15 +332,14 @@ async fn query_dynamic_tags(
         params.push(Value::from(pattern));
         let p_trans = params.len();
         format!(
-            " AND (lower(t.name) LIKE ?{p_name} ESCAPE '\\' \
-                   OR lower(COALESCE(t.translated_name, '')) LIKE ?{p_trans} ESCAPE '\\')"
+            " AND (t.name_lower LIKE ?{p_name} ESCAPE '\\' \
+                   OR COALESCE(t.translated_name_lower, '') LIKE ?{p_trans} ESCAPE '\\')"
         )
     };
 
     let sql = format!(
-        "SELECT t.name, t.translated_name, COUNT(DISTINCT it.illust_id) AS usage_count \
+        "SELECT t.name, t.translated_name, COUNT(*) AS usage_count \
          FROM illusts i \
-         JOIN users u ON u.id = i.user_id \
          JOIN illust_tags it ON it.illust_id = i.id \
          JOIN tags t ON t.id = it.tag_id \
          WHERE {where_sql}{tag_filter_sql} \
@@ -367,37 +418,36 @@ pub async fn execute_workspace_query(
     filter: &FilterState,
 ) -> Result<WorkspaceQueryResult, DbError> {
     if is_impossible_filter(filter) {
-        let active: Vec<String> = filter
-            .include_tags
-            .iter()
-            .chain(filter.exclude_tags.iter())
-            .cloned()
-            .collect();
-        let translations = fetch_active_tag_translations(conn, &active).await?;
-        let tags = active
-            .into_iter()
-            .filter_map(|name| {
-                let translated_name = translations.get(&name).cloned().flatten();
-                matches_tag_search(&name, translated_name.as_deref(), &filter.tag_search_query)
-                    .then(|| {
-                        let state = filter.tag_state(&name);
-                        TagRow {
-                            name,
-                            translated_name,
-                            count: 0,
-                            state,
-                        }
-                    })
-            })
-            .collect();
-        return Ok(WorkspaceQueryResult {
-            illusts: Vec::new(),
-            tags,
-            total_count: 0,
-        });
+        return empty_workspace_result(conn, filter).await;
     }
 
-    let (where_sql, params) = build_filter_where(filter);
+    let all_filter_tags: Vec<String> = filter
+        .include_tags
+        .iter()
+        .chain(filter.exclude_tags.iter())
+        .cloned()
+        .collect();
+    let resolved = resolve_tag_ids(conn, &all_filter_tags).await?;
+
+    let mut include_ids = Vec::with_capacity(filter.include_tags.len());
+    for name in &filter.include_tags {
+        let Some(&tag_id) = resolved.get(name) else {
+            return empty_workspace_result(conn, filter).await;
+        };
+        include_ids.push(tag_id);
+    }
+    let exclude_ids: Vec<i64> = filter
+        .exclude_tags
+        .iter()
+        .filter_map(|name| resolved.get(name).copied())
+        .collect();
+
+    let mut builder = WhereBuilder::new();
+    append_checkbox_clauses(&mut builder, filter);
+    append_search_clauses(&mut builder, &filter.search_query);
+    append_tag_id_clauses(&mut builder, &include_ids, &exclude_ids);
+    let (where_sql, params) = builder.finish();
+
     let illusts = query_illusts(conn, &where_sql, params.clone(), filter).await?;
     let tags = query_dynamic_tags(conn, &where_sql, params, filter).await?;
     let total_count = illusts.len();

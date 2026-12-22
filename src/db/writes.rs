@@ -5,8 +5,24 @@ use turso::{Connection, Value, params_from_iter};
 
 use super::types::{DbError, UpsertBookmark, UpsertTag};
 
-const TAG_SOURCE_ILLUST: &str = "illust";
-const TAG_SOURCE_BOOKMARK: &str = "bookmark";
+fn build_search_text(title: &str, caption: &str, user_name: &str, user_account: &str) -> String {
+    let mut text = String::with_capacity(
+        title
+            .len()
+            .saturating_add(caption.len())
+            .saturating_add(user_name.len())
+            .saturating_add(user_account.len())
+            .saturating_add(4),
+    );
+    text.push_str(&title.to_lowercase());
+    text.push('\n');
+    text.push_str(&caption.to_lowercase());
+    text.push('\n');
+    text.push_str(&user_name.to_lowercase());
+    text.push('\n');
+    text.push_str(&user_account.to_lowercase());
+    text
+}
 
 pub async fn upsert_bookmarks_inner(
     conn: &Connection,
@@ -32,19 +48,26 @@ pub async fn upsert_bookmarks_inner(
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
 
+        let search_text = build_search_text(
+            &item.title,
+            &item.caption,
+            &item.user.name,
+            &item.user.account,
+        );
+
         conn.execute(
             "INSERT INTO illusts ( \
                 id, user_id, title, illust_type, caption, create_date, \
                 page_count, width, height, sanity_level, total_view, total_bookmarks, \
                 visible, x_restrict, illust_ai_type, bookmark_private, bookmark_order, \
                 square_medium_url, medium_url, large_url, \
-                image_urls_json, meta_pages_json, tools_json \
+                image_urls_json, meta_pages_json, tools_json, search_text \
              ) VALUES ( \
                 ?1, ?2, ?3, ?4, ?5, ?6, \
                 ?7, ?8, ?9, ?10, ?11, ?12, \
                 ?13, ?14, ?15, ?16, ?17, \
                 ?18, ?19, ?20, \
-                ?21, ?22, ?23 \
+                ?21, ?22, ?23, ?24 \
              ) \
              ON CONFLICT(id) DO UPDATE SET \
                 user_id = excluded.user_id, \
@@ -68,7 +91,8 @@ pub async fn upsert_bookmarks_inner(
                 large_url = excluded.large_url, \
                 image_urls_json = excluded.image_urls_json, \
                 meta_pages_json = excluded.meta_pages_json, \
-                tools_json = excluded.tools_json",
+                tools_json = excluded.tools_json, \
+                search_text = excluded.search_text",
             params_from_iter(vec![
                 Value::from(item.id),
                 Value::from(item.user.id),
@@ -95,19 +119,13 @@ pub async fn upsert_bookmarks_inner(
                 Value::from(item.image_urls_json.clone()),
                 Value::from(item.meta_pages_json.clone()),
                 Value::from(item.tools_json.clone()),
+                Value::from(search_text),
             ]),
         )
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
 
-        conn.execute(
-            "DELETE FROM illust_tags WHERE illust_id = ?1 AND source = ?2",
-            (item.id, TAG_SOURCE_ILLUST),
-        )
-        .await
-        .map_err(|error| DbError::Query(error.to_string()))?;
-
-        upsert_item_tags(conn, item.id, &item.tags, TAG_SOURCE_ILLUST).await?;
+        upsert_illust_tags(conn, item.id, &item.tags).await?;
     }
     Ok(())
 }
@@ -120,8 +138,8 @@ async fn existing_user_bookmark_tags(
         .query(
             "SELECT t.name FROM illust_tags it \
              JOIN tags t ON t.id = it.tag_id \
-             WHERE it.illust_id = ?1 AND it.source = ?2",
-            (illust_id, TAG_SOURCE_BOOKMARK),
+             WHERE it.illust_id = ?1 AND it.from_bookmark = 1",
+            [illust_id],
         )
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
@@ -172,8 +190,8 @@ pub async fn upsert_user_bookmark_tags_batch_inner(
         }
 
         conn.execute(
-            "DELETE FROM illust_tags WHERE illust_id = ?1 AND source = ?2",
-            (*illust_id, TAG_SOURCE_BOOKMARK),
+            "UPDATE illust_tags SET from_bookmark = 0 WHERE illust_id = ?1 AND from_bookmark = 1",
+            [*illust_id],
         )
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
@@ -183,13 +201,23 @@ pub async fn upsert_user_bookmark_tags_batch_inner(
                 continue;
             };
             conn.execute(
-                "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id, source) \
-                 VALUES (?1, ?2, ?3)",
-                (*illust_id, tag_id, TAG_SOURCE_BOOKMARK),
+                "INSERT INTO illust_tags (illust_id, tag_id, from_illust, from_bookmark) \
+                 VALUES (?1, ?2, 0, 1) \
+                 ON CONFLICT(illust_id, tag_id) DO UPDATE SET from_bookmark = 1",
+                (*illust_id, tag_id),
             )
             .await
             .map_err(|error| DbError::Query(error.to_string()))?;
         }
+
+        conn.execute(
+            "DELETE FROM illust_tags \
+             WHERE illust_id = ?1 AND from_illust = 0 AND from_bookmark = 0",
+            [*illust_id],
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+
         changed = changed.saturating_add(1);
     }
 
@@ -201,11 +229,20 @@ async fn ensure_tag_id(
     name: &str,
     translated_name: Option<&str>,
 ) -> Result<Option<i64>, DbError> {
+    let name_lower = name.to_lowercase();
+    let translated_lower = translated_name.map(str::to_lowercase);
     conn.execute(
-        "INSERT INTO tags (name, translated_name) VALUES (?1, ?2) \
+        "INSERT INTO tags (name, translated_name, name_lower, translated_name_lower) \
+         VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(name) DO UPDATE SET \
-            translated_name = COALESCE(excluded.translated_name, tags.translated_name)",
-        (name, translated_name),
+            translated_name = COALESCE(excluded.translated_name, tags.translated_name), \
+            translated_name_lower = COALESCE(excluded.translated_name_lower, tags.translated_name_lower)",
+        (
+            name,
+            translated_name,
+            name_lower.as_str(),
+            translated_lower.as_deref(),
+        ),
     )
     .await
     .map_err(|error| DbError::Query(error.to_string()))?;
@@ -227,12 +264,18 @@ async fn ensure_tag_id(
     Ok(Some(tag_id))
 }
 
-async fn upsert_item_tags(
+async fn upsert_illust_tags(
     conn: &Connection,
     illust_id: i64,
     tags: &[UpsertTag],
-    source: &str,
 ) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE illust_tags SET from_illust = 0 WHERE illust_id = ?1 AND from_illust = 1",
+        [illust_id],
+    )
+    .await
+    .map_err(|error| DbError::Query(error.to_string()))?;
+
     for tag in tags {
         if tag.name.trim().is_empty() {
             continue;
@@ -243,11 +286,22 @@ async fn upsert_item_tags(
             continue;
         };
         conn.execute(
-            "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id, source) VALUES (?1, ?2, ?3)",
-            (illust_id, tag_id, source),
+            "INSERT INTO illust_tags (illust_id, tag_id, from_illust, from_bookmark) \
+             VALUES (?1, ?2, 1, 0) \
+             ON CONFLICT(illust_id, tag_id) DO UPDATE SET from_illust = 1",
+            (illust_id, tag_id),
         )
         .await
         .map_err(|error| DbError::Query(error.to_string()))?;
     }
+
+    conn.execute(
+        "DELETE FROM illust_tags \
+         WHERE illust_id = ?1 AND from_illust = 0 AND from_bookmark = 0",
+        [illust_id],
+    )
+    .await
+    .map_err(|error| DbError::Query(error.to_string()))?;
+
     Ok(())
 }
