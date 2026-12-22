@@ -31,14 +31,13 @@ pub const fn artist_row_tile_px(available_width: f32) -> f32 {
     raw.clamp(84.0, 152.0)
 }
 
-fn render_profile_square(
+fn render_profile_avatar(
     preview: &UserPreview,
     tile_px: f32,
     id_prefix: &'static str,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
     let user_id = preview.user.id;
-    let radius = cx.theme().radius;
     let avatar_url = preview
         .user
         .profile_image_urls
@@ -52,7 +51,7 @@ fn render_profile_square(
         .relative()
         .size(px(tile_px))
         .flex_shrink_0()
-        .rounded(radius)
+        .rounded_full()
         .overflow_hidden()
         .bg(cx.theme().muted)
         .cursor_pointer()
@@ -74,7 +73,7 @@ fn render_profile_square(
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(radius)
+                    .rounded_full()
                     .object_fit(ObjectFit::Cover),
             )
         })
@@ -122,8 +121,8 @@ fn render_artist_info_column(
     };
 
     v_flex()
-        .w(px(ARTIST_INFO_WIDTH_PX))
-        .flex_shrink_0()
+        .flex_1()
+        .min_w_0()
         .justify_center()
         .gap_1()
         .child(
@@ -164,7 +163,11 @@ pub fn render_artist_row(
     let user_id = preview.user.id;
     let radius = cx.theme().radius;
 
-    let mut thumbs = h_flex().flex_1().min_w_0().items_center().gap_2();
+    let mut thumbs = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_end()
+        .gap_2();
     let mut rendered = 0_usize;
     for illust in preview.illusts.iter().take(PREVIEW_THUMB_COUNT) {
         rendered = rendered.saturating_add(1);
@@ -219,17 +222,25 @@ pub fn render_artist_row(
                 .p_3()
                 .gap_3()
                 .items_center()
+                .justify_between()
                 .rounded(radius)
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.25))
-                .child(render_profile_square(preview, tile_px, id_prefix, cx))
-                .child(render_artist_info_column(
-                    preview,
-                    is_followed,
-                    id_prefix,
-                    cx,
-                ))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_3()
+                        .child(render_profile_avatar(preview, tile_px, id_prefix, cx))
+                        .child(render_artist_info_column(
+                            preview,
+                            is_followed,
+                            id_prefix,
+                            cx,
+                        )),
+                )
                 .when(rendered > 0, |card| card.child(thumbs)),
         )
         .into_any_element()

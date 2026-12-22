@@ -2,7 +2,7 @@
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt;
+use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
@@ -21,112 +21,145 @@ use gpui_kit::{
 };
 
 use super::navigation::Page;
-use super::right_panel::EditorTagRow;
+use super::right_panel::{EditorTagRow, MAX_BOOKMARK_TAGS};
 use super::{RIGHT_SIDEBAR_PX, WorkspaceView};
 use crate::pixiv::PixivIllust;
 
 const EDITOR_ROW_HEIGHT_PX: f32 = 30.0;
 
 impl WorkspaceView {
-    fn render_editor_row(row: &EditorTagRow, cx: &Context<Self>) -> AnyElement {
+    fn render_editor_tag_item(
+        name: &str,
+        translated_name: Option<&str>,
+        count: Option<u64>,
+        selected: bool,
+        at_tag_limit: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let tag_name = name.to_owned();
+        let add_disabled = !selected && at_tag_limit;
+        let btn = Button::new(SharedString::from(format!("editor-tag-btn-{name}")))
+            .ghost()
+            .xsmall()
+            .disabled(add_disabled)
+            .icon(if selected {
+                IconName::Minus
+            } else {
+                IconName::Plus
+            })
+            .tooltip(if selected {
+                "Remove tag from favorite"
+            } else if add_disabled {
+                "Maximum 10 tags reached"
+            } else {
+                "Add tag to favorite"
+            })
+            .accessibility_label(format!(
+                "{} tag {name}",
+                if selected { "Remove" } else { "Add" }
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_editor_tag(&tag_name, cx);
+            }));
+
+        h_flex()
+            .w_full()
+            .h(px(EDITOR_ROW_HEIGHT_PX))
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pl_1()
+            .pr_4()
+            .border_b_1()
+            .border_color(cx.theme().border.opacity(0.35))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(name.to_owned()),
+                    )
+                    .when_some(translated_name, |r, en| {
+                        r.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(en.to_owned()),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .when_some(count, |r, c| {
+                        r.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(c.to_string()),
+                        )
+                    })
+                    .child(btn),
+            )
+            .into_any_element()
+    }
+
+    fn render_editor_row(row: &EditorTagRow, at_tag_limit: bool, cx: &Context<Self>) -> AnyElement {
         match row {
             EditorTagRow::Spacer => div()
                 .w_full()
                 .h(px(EDITOR_ROW_HEIGHT_PX))
                 .into_any_element(),
-            EditorTagRow::SectionHeader(title) => h_flex()
+            EditorTagRow::SectionHeader { title, right_label } => h_flex()
                 .w_full()
                 .h(px(EDITOR_ROW_HEIGHT_PX))
                 .items_center()
+                .justify_between()
                 .pl_1()
                 .pr_4()
                 .text_xs()
                 .font_semibold()
                 .text_color(cx.theme().muted_foreground)
                 .child(*title)
+                .when_some(right_label.as_ref(), |row, label| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(if at_tag_limit {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(label.clone()),
+                    )
+                })
                 .into_any_element(),
             EditorTagRow::Tag {
                 name,
                 translated_name,
                 count,
                 selected,
-            } => {
-                let tag_name = name.clone();
-                let btn = Button::new(SharedString::from(format!("editor-tag-btn-{name}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(if *selected {
-                        IconName::Minus
-                    } else {
-                        IconName::Plus
-                    })
-                    .tooltip(if *selected {
-                        "Remove tag from favorite"
-                    } else {
-                        "Add tag to favorite"
-                    })
-                    .accessibility_label(format!(
-                        "{} tag {name}",
-                        if *selected { "Remove" } else { "Add" }
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_editor_tag(&tag_name, cx);
-                    }));
-
-                h_flex()
-                    .w_full()
-                    .h(px(EDITOR_ROW_HEIGHT_PX))
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pl_1()
-                    .pr_4()
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.35))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap_1p5()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(name.clone()),
-                            )
-                            .when_some(translated_name.as_ref(), |r, en| {
-                                r.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(en.clone()),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .when_some(*count, |r, c| {
-                                r.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(c.to_string()),
-                                )
-                            })
-                            .child(btn),
-                    )
-                    .into_any_element()
-            }
+            } => Self::render_editor_tag_item(
+                name,
+                translated_name.as_deref(),
+                *count,
+                *selected,
+                at_tag_limit,
+                cx,
+            ),
         }
     }
 
@@ -321,10 +354,11 @@ impl WorkspaceView {
                             "editor-tag-list",
                             row_count,
                             cx.processor(|this, range: Range<usize>, _, cx| {
+                                let at_limit = this.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS;
                                 range
                                     .filter_map(|ix| {
                                         let row = this.editor.rows.get(ix)?;
-                                        Some(Self::render_editor_row(row, cx))
+                                        Some(Self::render_editor_row(row, at_limit, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),

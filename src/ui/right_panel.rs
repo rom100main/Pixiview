@@ -9,11 +9,17 @@ use super::{Generation, WorkspaceView};
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
 
+/// Maximum number of bookmark tags Pixiv allows on a single illustration.
+pub const MAX_BOOKMARK_TAGS: usize = 10;
+
 /// Single row rendered inside the right-sidebar tag list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorTagRow {
     Spacer,
-    SectionHeader(&'static str),
+    SectionHeader {
+        title: &'static str,
+        right_label: Option<String>,
+    },
     Tag {
         name: String,
         translated_name: Option<String>,
@@ -62,19 +68,23 @@ pub fn build_editor_tag_rows(
     let mut rows = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
-    if !selected.is_empty() {
-        rows.push(EditorTagRow::SectionHeader("SELECTED TAGS"));
-        for name in selected {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() && seen.insert(trimmed) {
-                rows.push(EditorTagRow::Tag {
-                    name: trimmed.to_owned(),
-                    translated_name: clean_translation(trimmed, translations.get(trimmed).copied()),
-                    count: None,
-                    selected: true,
-                });
-            }
-        }
+    let selected_clean: Vec<&str> = selected
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .collect();
+    rows.push(EditorTagRow::SectionHeader {
+        title: "SELECTED TAGS",
+        right_label: Some(format!("{}/{MAX_BOOKMARK_TAGS}", selected_clean.len())),
+    });
+    for trimmed in selected_clean {
+        rows.push(EditorTagRow::Tag {
+            name: trimmed.to_owned(),
+            translated_name: clean_translation(trimmed, translations.get(trimmed).copied()),
+            count: None,
+            selected: true,
+        });
     }
 
     let remaining_illust: Vec<(&str, Option<String>)> = illust_tags
@@ -93,10 +103,11 @@ pub fn build_editor_tag_rows(
         })
         .collect();
     if !remaining_illust.is_empty() {
-        if !rows.is_empty() {
-            rows.push(EditorTagRow::Spacer);
-        }
-        rows.push(EditorTagRow::SectionHeader("ILLUSTRATION TAGS"));
+        rows.push(EditorTagRow::Spacer);
+        rows.push(EditorTagRow::SectionHeader {
+            title: "ILLUSTRATION TAGS",
+            right_label: None,
+        });
         for (name, translated_name) in remaining_illust {
             rows.push(EditorTagRow::Tag {
                 name: name.to_owned(),
@@ -123,10 +134,11 @@ pub fn build_editor_tag_rows(
         })
         .collect();
     if !remaining_user.is_empty() {
-        if !rows.is_empty() {
-            rows.push(EditorTagRow::Spacer);
-        }
-        rows.push(EditorTagRow::SectionHeader("YOUR TAGS"));
+        rows.push(EditorTagRow::Spacer);
+        rows.push(EditorTagRow::SectionHeader {
+            title: "YOUR TAGS",
+            right_label: None,
+        });
         for (name, translated_name, count) in remaining_user {
             rows.push(EditorTagRow::Tag {
                 name: name.to_owned(),
@@ -403,6 +415,9 @@ impl WorkspaceView {
         {
             self.editor.selected_tags.remove(pos);
         } else {
+            if self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS {
+                return;
+            }
             // Move newly added tag straight to the top of the list.
             self.editor.selected_tags.insert(0, tag_name.to_owned());
         }
@@ -573,7 +588,10 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                EditorTagRow::SectionHeader("SELECTED TAGS"),
+                EditorTagRow::SectionHeader {
+                    title: "SELECTED TAGS",
+                    right_label: Some("2/10".to_owned()),
+                },
                 EditorTagRow::Tag {
                     name: "fav".to_owned(),
                     translated_name: None,
@@ -587,7 +605,10 @@ mod tests {
                     selected: true,
                 },
                 EditorTagRow::Spacer,
-                EditorTagRow::SectionHeader("ILLUSTRATION TAGS"),
+                EditorTagRow::SectionHeader {
+                    title: "ILLUSTRATION TAGS",
+                    right_label: None,
+                },
                 EditorTagRow::Tag {
                     name: "空".to_owned(),
                     translated_name: Some("sky".to_owned()),
@@ -595,7 +616,10 @@ mod tests {
                     selected: false,
                 },
                 EditorTagRow::Spacer,
-                EditorTagRow::SectionHeader("YOUR TAGS"),
+                EditorTagRow::SectionHeader {
+                    title: "YOUR TAGS",
+                    right_label: None,
+                },
                 EditorTagRow::Tag {
                     name: "wallpaper".to_owned(),
                     translated_name: None,
