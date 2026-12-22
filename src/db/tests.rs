@@ -503,3 +503,94 @@ async fn open_rebuilds_corrupt_and_incompatible_local_db_automatically() {
         .unwrap_or_else(|_| std::process::abort());
     assert_eq!(changed, 0);
 }
+
+#[tokio::test]
+async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
+    let store = seeded_store().await;
+    let _ = store
+        .upsert_user_bookmark_tags_batch(&[
+            (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
+            (102, vec!["wallpaper".to_owned()]),
+        ])
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let all_on = FilterState {
+        show_public: true,
+        show_private: true,
+        show_non_ai: true,
+        show_ai: true,
+        show_safe: true,
+        show_r18: true,
+        show_r18g: true,
+        ..FilterState::default()
+    };
+
+    let mut cases = vec![
+        FilterState::default(),
+        all_on.clone(),
+        FilterState {
+            show_public: false,
+            show_private: false,
+            ..FilterState::default()
+        },
+        FilterState {
+            show_non_ai: false,
+            show_ai: true,
+            ..FilterState::default()
+        },
+        FilterState {
+            search_query: "scenery hana".to_owned(),
+            ..all_on.clone()
+        },
+        FilterState {
+            search_query: "neon".to_owned(),
+            ..all_on.clone()
+        },
+        FilterState {
+            include_tags: vec!["風景".to_owned()],
+            exclude_tags: vec!["夜景".to_owned()],
+            tag_search_query: "orig".to_owned(),
+            ..FilterState::default()
+        },
+        FilterState {
+            include_tags: vec!["wallpaper".to_owned()],
+            ..FilterState::default()
+        },
+        FilterState {
+            include_tags: vec!["nonexistent-tag".to_owned()],
+            ..FilterState::default()
+        },
+    ];
+    for sort in SortOrder::ALL {
+        cases.push(FilterState {
+            sort: *sort,
+            ..all_on.clone()
+        });
+    }
+
+    for filter in &cases {
+        let sql_res = store
+            .query_workspace(filter)
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        let mem_res = index.query_workspace(filter);
+        assert_eq!(mem_res, sql_res, "SQL vs Index mismatch for {filter:?}");
+
+        let illust_only = index.query_illusts_only(filter);
+        let got_ids: Vec<i64> = illust_only
+            .iter()
+            .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+            .collect();
+        let want_ids: Vec<i64> = sql_res.illusts.iter().map(|c| c.id).collect();
+        assert_eq!(
+            got_ids, want_ids,
+            "query_illusts_only mismatch for {filter:?}"
+        );
+    }
+}

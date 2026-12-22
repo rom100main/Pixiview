@@ -1,4 +1,5 @@
 //! Local embedded Turso `SQLite` bookmark store, schema initialization, and upserts.
+mod index;
 mod queries;
 #[cfg(test)]
 #[allow(clippy::significant_drop_tightening)]
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use turso::{Builder, Connection, Database};
 
+pub use index::{BookmarkIndex, IndexedTagEntry, IndexedTagMeta, IndexedWorkspaceResult};
 use types::{DbError, WorkspaceQueryResult};
 pub use types::{
     FilterState, IllustCard, SortOrder, TagFilterState, TagRow, UpsertBookmark, UpsertTag,
@@ -276,6 +278,15 @@ impl BookmarkStore {
                 Err(error)
             }
         }
+    }
+
+    /// Loads a compact in-memory [`BookmarkIndex`] snapshot for sub-millisecond filtering and search.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if reading from the local database fails.
+    pub async fn load_index(&self) -> Result<BookmarkIndex, DbError> {
+        let conn = self.connect()?;
+        BookmarkIndex::load(&conn).await
     }
 
     /// Queries the bookmark grid and dynamic tag counts for `filter`.
