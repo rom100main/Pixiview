@@ -2,6 +2,7 @@
 //! and a shared Tokio runtime that injects the required Pixiv `Referer` header
 //! and maintains a sharded local disk cache for allowlisted `pximg.net` image CDN hosts.
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ fn shared_http_runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(4)
                 .thread_name("pixiview-http")
                 .enable_all()
                 .build()
@@ -104,14 +105,20 @@ fn content_type_for_path(path: &Path) -> HeaderValue {
 }
 
 async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent()
         && tokio::fs::create_dir_all(parent).await.is_err()
     {
         return;
     }
-    let tmp_path = path.with_extension("tmp");
-    if tokio::fs::write(&tmp_path, bytes).await.is_ok() {
-        let _ = tokio::fs::rename(&tmp_path, path).await;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".{seq}.tmp"));
+    let tmp_path = PathBuf::from(tmp_name);
+    if tokio::fs::write(&tmp_path, bytes).await.is_ok()
+        && tokio::fs::rename(&tmp_path, path).await.is_err()
+    {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
     }
 }
 
