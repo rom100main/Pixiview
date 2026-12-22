@@ -1,8 +1,8 @@
 use turso::Builder;
 
 use super::{
-    BookmarkStore, FilterState, SortOrder, TagFilterState, UpsertBookmark, UpsertTag, UpsertUser,
-    remove_db_files,
+    BookmarkStore, FilterState, SortOrder, TagFilterState, UpsertBookmark, UpsertFollowedArtist,
+    UpsertTag, UpsertUser, remove_db_files,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -593,4 +593,60 @@ async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
             "query_illusts_only mismatch for {filter:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn followed_artists_rank_by_local_bookmark_count_descending() {
+    let store = seeded_store().await;
+    // In seeded_store: artist 1 (Hana) has 2 bookmarks (101, 105),
+    // artist 2 (Ren) has 2 bookmarks (102, 103), artist 3 (SynthBot) has 1 (104),
+    // artist 99 has 0 bookmarks.
+    store
+        .replace_followed_artists(&[
+            UpsertFollowedArtist {
+                user_id: 99,
+                name: "ZeroWorks".to_owned(),
+                account: "zero".to_owned(),
+                profile_image_url: None,
+                private: false,
+                follow_order: 100,
+            },
+            UpsertFollowedArtist {
+                user_id: 3,
+                name: "SynthBot".to_owned(),
+                account: "acct_3".to_owned(),
+                profile_image_url: None,
+                private: false,
+                follow_order: 90,
+            },
+            UpsertFollowedArtist {
+                user_id: 1,
+                name: "Hana".to_owned(),
+                account: "acct_1".to_owned(),
+                profile_image_url: None,
+                private: false,
+                follow_order: 50,
+            },
+            UpsertFollowedArtist {
+                user_id: 2,
+                name: "Ren".to_owned(),
+                account: "acct_2".to_owned(),
+                profile_image_url: None,
+                private: true,
+                follow_order: 80,
+            },
+        ])
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let ranked = store
+        .list_followed_artists_ranked()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    let ids: Vec<(i64, u64)> = ranked
+        .iter()
+        .map(|row| (row.user_id, row.bookmark_count))
+        .collect();
+    // Ren (2, order 80) before Hana (2, order 50), then SynthBot (1), then ZeroWorks (0)
+    assert_eq!(ids, vec![(2, 2), (1, 2), (3, 1), (99, 0)]);
 }

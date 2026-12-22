@@ -208,6 +208,27 @@ pub struct TagRow {
     pub state: TagFilterState,
 }
 
+/// Artist followed by the authenticated user, for left-sidebar persistence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpsertFollowedArtist {
+    pub user_id: i64,
+    pub name: String,
+    pub account: String,
+    pub profile_image_url: Option<String>,
+    pub private: bool,
+    pub follow_order: i64,
+}
+
+/// Followed artist ranked by local bookmark count descending for the left sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedArtistRow {
+    pub user_id: i64,
+    pub name: String,
+    pub account: String,
+    pub profile_image_url: Option<String>,
+    pub bookmark_count: u64,
+}
+
 /// Combined query output keeping the grid and tag panel synchronized.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceQueryResult {

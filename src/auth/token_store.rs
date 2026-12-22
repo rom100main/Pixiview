@@ -160,6 +160,7 @@ mod tests {
                 name: "Pixiv User".to_owned(),
                 account: "pixiv_user".to_owned(),
                 avatar_url: Some("https://i.pximg.net/user-profile/img/avatar.png".to_owned()),
+                is_premium: false,
             },
         };
         assert_eq!(save_to(&path, &session), Ok(()));

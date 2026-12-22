@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use turso::{Connection, Value, params_from_iter};
 
-use super::types::{DbError, UpsertBookmark, UpsertTag};
+use super::types::{DbError, UpsertBookmark, UpsertFollowedArtist, UpsertTag};
 
 fn build_search_text(title: &str, caption: &str, user_name: &str, user_account: &str) -> String {
     let mut text = String::with_capacity(
@@ -303,5 +303,40 @@ async fn upsert_illust_tags(
     .await
     .map_err(|error| DbError::Query(error.to_string()))?;
 
+    Ok(())
+}
+
+pub async fn replace_followed_artists_inner(
+    conn: &Connection,
+    artists: &[UpsertFollowedArtist],
+) -> Result<(), DbError> {
+    conn.execute("DELETE FROM followed_artists", ())
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+
+    for artist in artists {
+        let restrict = if artist.private { "private" } else { "public" };
+        conn.execute(
+            "INSERT INTO followed_artists \
+             (user_id, name, account, profile_image_url, restrict, follow_order) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                name = excluded.name, \
+                account = excluded.account, \
+                profile_image_url = COALESCE(excluded.profile_image_url, followed_artists.profile_image_url), \
+                restrict = excluded.restrict, \
+                follow_order = MAX(followed_artists.follow_order, excluded.follow_order)",
+            (
+                artist.user_id,
+                artist.name.as_str(),
+                artist.account.as_str(),
+                artist.profile_image_url.as_deref(),
+                restrict,
+                artist.follow_order,
+            ),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+    }
     Ok(())
 }

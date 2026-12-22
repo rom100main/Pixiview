@@ -15,20 +15,23 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage,
-    Window, div, img, list, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, list, px,
 };
 
 use super::WorkspaceView;
+use super::navigation::Page;
 use super::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 use crate::db::IllustCard;
 
 impl WorkspaceView {
     fn render_illust_card(illust: &IllustCard, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let image_url = SharedString::from(illust.square_medium_url.clone());
+        let illust_id = illust.id;
         let radius = cx.theme().radius;
 
         div()
+            .id(SharedString::from(format!("bookmark-card-{illust_id}")))
             .relative()
             .flex_1()
             .min_w_0()
@@ -36,6 +39,10 @@ impl WorkspaceView {
             .rounded(radius)
             .overflow_hidden()
             .bg(cx.theme().muted)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.navigate_to(Page::IllustDetail(illust_id), cx);
+            }))
             .child(
                 h_flex()
                     .absolute()

@@ -18,8 +18,8 @@ use turso::{Builder, Connection, Database};
 pub use index::{BookmarkIndex, IndexedTagEntry, IndexedTagMeta, IndexedWorkspaceResult};
 use types::{DbError, WorkspaceQueryResult};
 pub use types::{
-    FilterState, IllustCard, SortOrder, TagFilterState, TagRow, UpsertBookmark, UpsertTag,
-    UpsertUser,
+    FilterState, FollowedArtistRow, IllustCard, SortOrder, TagFilterState, TagRow, UpsertBookmark,
+    UpsertFollowedArtist, UpsertTag, UpsertUser,
 };
 
 const SCHEMA_STATEMENTS: &[&str] = &[
@@ -83,6 +83,14 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         key   TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS followed_artists (
+        user_id           INTEGER PRIMARY KEY NOT NULL,
+        name              TEXT NOT NULL,
+        account           TEXT NOT NULL,
+        profile_image_url TEXT,
+        restrict          TEXT NOT NULL DEFAULT 'public',
+        follow_order      INTEGER NOT NULL DEFAULT 0
+    )",
 ];
 
 const SCHEMA_VERIFY_QUERIES: &[&str] = &[
@@ -95,6 +103,8 @@ const SCHEMA_VERIFY_QUERIES: &[&str] = &[
     "SELECT id, name, translated_name, name_lower, translated_name_lower FROM tags LIMIT 0",
     "SELECT illust_id, tag_id, from_illust, from_bookmark FROM illust_tags LIMIT 0",
     "SELECT key, value FROM sync_state LIMIT 0",
+    "SELECT user_id, name, account, profile_image_url, restrict, follow_order \
+     FROM followed_artists LIMIT 0",
 ];
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -395,6 +405,7 @@ impl BookmarkStore {
             "DELETE FROM illusts",
             "DELETE FROM tags",
             "DELETE FROM users",
+            "DELETE FROM followed_artists",
             "DELETE FROM sync_state",
         ];
         for sql in statements {
@@ -443,5 +454,84 @@ impl BookmarkStore {
                 Err(error)
             }
         }
+    }
+
+    /// Replaces the cached list of followed artists transactionally.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if the transaction fails.
+    pub async fn replace_followed_artists(
+        &self,
+        artists: &[UpsertFollowedArtist],
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let result = writes::replace_followed_artists_inner(&conn, artists).await;
+        match result {
+            Ok(()) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Returns followed artists ordered from most favorite to least by local bookmark count.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if query execution fails.
+    pub async fn list_followed_artists_ranked(&self) -> Result<Vec<FollowedArtistRow>, DbError> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT fa.user_id, fa.name, fa.account, fa.profile_image_url, \
+                        COUNT(i.id) AS bookmark_count \
+                 FROM followed_artists fa \
+                 LEFT JOIN illusts i ON i.user_id = fa.user_id \
+                 GROUP BY fa.user_id, fa.name, fa.account, fa.profile_image_url, fa.follow_order \
+                 ORDER BY bookmark_count DESC, fa.follow_order DESC, fa.name COLLATE NOCASE ASC",
+                (),
+            )
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let mut list = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?
+        {
+            let user_id: i64 = row
+                .get(0)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            let name: String = row
+                .get(1)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            let account: String = row
+                .get(2)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            let profile_image_url: Option<String> = row
+                .get(3)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            let count_i64: i64 = row
+                .get(4)
+                .map_err(|error| DbError::Query(error.to_string()))?;
+            list.push(FollowedArtistRow {
+                user_id,
+                name,
+                account,
+                profile_image_url,
+                bookmark_count: u64::try_from(count_i64).unwrap_or(0),
+            });
+        }
+        Ok(list)
     }
 }

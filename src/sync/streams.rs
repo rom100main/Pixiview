@@ -7,7 +7,7 @@ use super::state::{
     clear_stream_cursor, load_stream_cursor, resume_web_tags_offset_key, save_stream_cursor,
 };
 use super::{BookmarkApi, PhaseOutcome, SyncContext, SyncProgress, SyncTotals};
-use crate::db::{UpsertBookmark, UpsertTag, UpsertUser};
+use crate::db::{UpsertBookmark, UpsertFollowedArtist, UpsertTag, UpsertUser};
 use crate::pixiv::{
     ApiError, AuthSession, BookmarkRestrict, PhpSessionId, PixivIllust, sleep_abortable,
 };
@@ -330,6 +330,98 @@ pub async fn sync_user_bookmark_tags<A: BookmarkApi>(
             .store
             .delete_sync_state(resume_web_tags_offset_key(restrict))
             .await;
+    }
+
+    Ok(PhaseOutcome::Done)
+}
+
+/// Fetches all followed artists (`public` and `private`) via `/v1/user/following`
+/// and replaces the local `followed_artists` cache used by the left sidebar.
+pub async fn sync_followed_artists<A: BookmarkApi>(
+    ctx: &SyncContext<'_, A>,
+    session: &mut AuthSession,
+    totals: &mut SyncTotals,
+) -> Result<PhaseOutcome, String> {
+    let mut collected: Vec<UpsertFollowedArtist> = Vec::new();
+    let mut seq: i64 = 1_000_000;
+
+    for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
+        .into_iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            sleep_abortable(ctx.config.stream_delay).await;
+        }
+        let scope = restrict.as_api_str();
+        let _ = ctx.progress_tx.unbounded_send(SyncProgress::Phase(format!(
+            "Syncing {scope} followed artists…"
+        )));
+        let mut next_url: Option<String> = None;
+
+        loop {
+            let cursor = next_url.clone();
+            let page = match run_with_auth_and_rate_limit(
+                ctx.api,
+                session,
+                ctx.config,
+                totals,
+                ctx.progress_tx,
+                |token, user_id| {
+                    let next = cursor.clone();
+                    async move {
+                        ctx.api
+                            .fetch_following_page(&token, user_id, restrict, next.as_deref())
+                            .await
+                    }
+                },
+            )
+            .await
+            {
+                Ok(page) => page,
+                Err(error) if error.requires_reauth() => {
+                    return Ok(PhaseOutcome::ReauthRequired(error.to_string()));
+                }
+                Err(error) if next_url.is_some() && error.is_bad_request() => break,
+                Err(error) => {
+                    // Don't fail the whole bookmark sync if followed artists hit a transient error.
+                    eprintln!(
+                        "[pixiview][sync] skipping remaining {scope} followed artists after error: {error}"
+                    );
+                    return Ok(PhaseOutcome::Done);
+                }
+            };
+
+            if page.user_previews.is_empty() {
+                break;
+            }
+            for preview in page.user_previews {
+                collected.push(UpsertFollowedArtist {
+                    user_id: preview.user.id,
+                    name: preview.user.name,
+                    account: preview.user.account,
+                    profile_image_url: preview.user.profile_image_urls.medium,
+                    private: restrict.is_private(),
+                    follow_order: seq,
+                });
+                seq = seq.saturating_sub(1);
+            }
+
+            next_url = page.next_url.filter(|url| !url.trim().is_empty());
+            if next_url.is_none() {
+                break;
+            }
+            sleep_abortable(totals.page_delay).await;
+        }
+    }
+
+    if !collected.is_empty() {
+        ctx.store
+            .replace_followed_artists(&collected)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _ = ctx
+            .progress_tx
+            .unbounded_send(SyncProgress::FollowedArtistsUpdated);
     }
 
     Ok(PhaseOutcome::Done)

@@ -1,77 +1,389 @@
-//! Root desktop shell: top `TitleBar`, auth `WebView` host, and `Render` for [`WorkspaceView`].
+//! Root WaveCloud-style 3-pane desktop shell:
+//! top `TitleBar` (macOS inset, back/forward, centered search, account),
+//! left navigation & favorite-ranked followed artists sidebar,
+//! central active page router, and right favorites-editor sidebar.
+use std::ops::Range;
+
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt;
+use gpui_kit::base::{Disableable, Selectable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, TitleBar,
     alert::Alert,
     avatar::Avatar,
     button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
+    input::Input,
+    scroll::Scrollbar,
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
-    rems,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window, div, px, rems, uniform_list,
 };
 
-use super::WorkspaceView;
+use super::navigation::Page;
+use super::{LEFT_SIDEBAR_PX, RIGHT_SIDEBAR_PX, WorkspaceView};
+use crate::db::FollowedArtistRow;
 
 impl WorkspaceView {
     fn account_controls(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(session) = &self.auth.session else {
-            return div().into_any_element();
-        };
-        let user = &session.user;
-        h_flex()
-            .gap_2()
+        let mut account = h_flex()
+            .id("account-controls")
+            .occlude()
+            .w(px(LEFT_SIDEBAR_PX))
+            .flex_shrink_0()
+            .justify_end()
             .items_center()
-            .child(
-                Avatar::new()
-                    .size(rems(1.5))
-                    .flex_shrink_0()
-                    .name(user.name.clone())
-                    .placeholder(IconName::UserRound)
-                    .when_some(user.avatar_url.as_deref(), |avatar, url| {
-                        avatar.src(SharedString::from(url.to_owned()))
-                    }),
-            )
-            .child(
+            .gap_2();
+
+        if let Some(session) = &self.auth.session {
+            let user = &session.user;
+            account = account
+                .child(
+                    Avatar::new()
+                        .size(rems(1.65))
+                        .flex_shrink_0()
+                        .name(user.name.clone())
+                        .placeholder(IconName::UserRound)
+                        .when_some(user.avatar_url.as_deref(), |avatar, url| {
+                            avatar.src(SharedString::from(url.to_owned()))
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .child(user.name.clone()),
+                )
+                .child(
+                    Button::new("sign-out")
+                        .ghost()
+                        .icon(IconName::LogOut)
+                        .tooltip("Sign out")
+                        .accessibility_label("Sign out")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sign_out(window, cx);
+                        })),
+                );
+        } else {
+            account = account.child(
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().foreground)
-                    .child(user.name.clone()),
-            )
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Not signed in"),
+            );
+        }
+        account.into_any_element()
+    }
+
+    fn top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        // Reserve native macOS traffic lights inset in non-fullscreen client-decorated windows.
+        let traffic_light_inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            px(80.)
+        } else {
+            px(0.)
+        };
+
+        TitleBar::new()
+            .h_12()
+            .pl_0()
+            .bg(cx.theme().background)
+            .border_color(cx.theme().border)
             .child(
-                Button::new("sign-out")
+                h_flex()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .px_4()
+                    .gap_4()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(LEFT_SIDEBAR_PX))
+                            .pl(traffic_light_inset)
+                            .flex_shrink_0()
+                            .child(
+                                h_flex()
+                                    .id("history-controls")
+                                    .occlude()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("go-back")
+                                            .ghost()
+                                            .icon(IconName::ChevronLeft)
+                                            .tooltip("Back")
+                                            .accessibility_label("Back")
+                                            .disabled(!self.nav.history.can_go_back())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.history_step(true, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("go-forward")
+                                            .ghost()
+                                            .icon(IconName::ChevronRight)
+                                            .tooltip("Forward")
+                                            .accessibility_label("Forward")
+                                            .disabled(!self.nav.history.can_go_forward())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.history_step(false, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().flex().justify_center().child(
+                            div()
+                                .id("global-search")
+                                .occlude()
+                                .w_96()
+                                .max_w_full()
+                                .child(Input::new(&self.global_search_input).cleanable(true)),
+                        ),
+                    )
+                    .child(self.account_controls(cx)),
+            )
+    }
+
+    fn render_followed_artist_row(
+        &self,
+        artist: &FollowedArtistRow,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let artist_id = artist.user_id;
+        let active = self.nav.page == Page::Artist(artist_id);
+        div()
+            .pb_1()
+            .child(
+                Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
                     .ghost()
-                    .icon(IconName::LogOut)
-                    .tooltip("Sign out")
-                    .accessibility_label("Sign out")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sign_out(window, cx);
-                    })),
+                    .w_full()
+                    .justify_start()
+                    .selected(active)
+                    .accessibility_label(artist.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_to(Page::Artist(artist_id), cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Avatar::new()
+                                    .size(rems(1.3))
+                                    .flex_shrink_0()
+                                    .name(artist.name.clone())
+                                    .placeholder(IconName::UserRound)
+                                    .when_some(
+                                        artist.profile_image_url.as_deref(),
+                                        |avatar, url| {
+                                            avatar.src(SharedString::from(url.to_owned()))
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_sm()
+                                    .child(artist.name.clone()),
+                            )
+                            .when(artist.bookmark_count > 0, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(artist.bookmark_count.to_string()),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
 
-    fn top_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        TitleBar::new().h(px(48.)).child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px_4()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Pixiview"),
-                )
-                .child(self.account_controls(cx)),
-        )
+    fn left_sidebar(&self, cx: &Context<Self>) -> AnyElement {
+        let mut side = v_flex()
+            .w(px(LEFT_SIDEBAR_PX))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .id("left-sidebar")
+            .gap_1()
+            .p_3()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border);
+
+        for (label, icon, page) in Page::SIDEBAR_NAV {
+            let target = page.clone();
+            let active = self.nav.page == *page;
+            side = side.child(
+                Button::new(SharedString::from(format!("nav-{label}")))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .selected(active)
+                    .icon(*icon)
+                    .label(*label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_to(target.clone(), cx);
+                    })),
+            );
+        }
+
+        side = side.child(
+            div()
+                .pt_5()
+                .pb_1()
+                .px_2()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child("FOLLOWING"),
+        );
+
+        let following_count = self.browse.followed_artists.len();
+        if following_count == 0 {
+            side = side.child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.sync.syncing {
+                        "Loading followed artists…"
+                    } else {
+                        "No followed artists synced yet"
+                    }),
+            );
+        } else {
+            side = side.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "sidebar-following",
+                            following_count,
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range
+                                    .filter_map(|ix| {
+                                        let artist = this.browse.followed_artists.get(ix)?;
+                                        Some(this.render_followed_artist_row(artist, cx))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.following_scroll)
+                        .size_full(),
+                    )
+                    .child(Scrollbar::vertical(&self.following_scroll)),
+            );
+        }
+
+        side.into_any_element()
+    }
+
+    fn right_sidebar(cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .w(px(RIGHT_SIDEBAR_PX))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .p_4()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child("Favorites editor"),
+            )
+            .child(Empty::new().p_2().header(EmptyHeader::new().description(
+                EmptyDescription::new().child(
+                    "Favorite an artwork or click Edit on a bookmark to organize its tags here.",
+                ),
+            )))
+            .into_any_element()
+    }
+
+    fn render_placeholder_page(
+        title: &'static str,
+        description: String,
+        _cx: &Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .p_8()
+            .child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child(title))
+                        .description(EmptyDescription::new().child(description)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn active_page_content(&self, cx: &Context<Self>) -> AnyElement {
+        match &self.nav.page {
+            Page::Bookmarks => self.render_scrollable_workspace(cx),
+            Page::Home => Self::render_placeholder_page(
+                "Home — Discovery",
+                "Discovery feed coming in Milestone 2.".to_owned(),
+                cx,
+            ),
+            Page::Rankings => Self::render_placeholder_page(
+                "Rankings",
+                "Daily, weekly, monthly, original, rookie, AI, male/female & R-18 rankings coming in Milestone 2."
+                    .to_owned(),
+                cx,
+            ),
+            Page::Feed => Self::render_placeholder_page(
+                "Feed",
+                "Following artists feed coming in Milestone 2.".to_owned(),
+                cx,
+            ),
+            Page::Search => Self::render_placeholder_page(
+                "Search",
+                if self.nav.global_query.is_empty() {
+                    "Search illustrations and artists coming in Milestone 4.".to_owned()
+                } else {
+                    format!(
+                        "Pending search for “{}” (coming in Milestone 4).",
+                        self.nav.global_query
+                    )
+                },
+                cx,
+            ),
+            Page::IllustDetail(id) => Self::render_placeholder_page(
+                "Illustration",
+                format!("Illustration #{id} detail view coming in Milestone 5."),
+                cx,
+            ),
+            Page::Artist(id) => Self::render_placeholder_page(
+                "Artist Profile",
+                format!("Artist #{id} profile view coming in Milestone 6."),
+                cx,
+            ),
+        }
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
@@ -109,7 +421,21 @@ impl WorkspaceView {
         }
 
         if self.auth.session.is_some() || self.browse.total_count > 0 {
-            return self.render_scrollable_workspace(cx);
+            return h_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.left_sidebar(cx))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .min_h_0()
+                        .child(self.active_page_content(cx)),
+                )
+                .child(Self::right_sidebar(cx))
+                .into_any_element();
         }
 
         v_flex()
@@ -141,7 +467,7 @@ impl Render for WorkspaceView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.top_bar(cx))
+            .child(self.top_bar(window, cx))
             .child(self.body(cx))
     }
 }

@@ -15,12 +15,11 @@ const API_HOST: &str = "app-api.pixiv.net";
 const BOOKMARKS_PATH: &str = "/v1/user/bookmarks/illust";
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// Validates that a `next_url` returned by Pixiv's bookmark API points
-/// strictly to `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+/// Validates that a `next_url` returned by Pixiv's App API points strictly to `https://app-api.pixiv.net`.
 ///
 /// # Errors
-/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
-pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or origin checks.
+pub fn validate_app_api_next_url(raw: &str) -> Result<Url, ApiError> {
     let url = Url::parse(raw).map_err(|_| ApiError::ProtocolViolation("invalid next_url"))?;
     let valid_host =
         matches!(url.host(), Some(Host::Domain(host)) if host.eq_ignore_ascii_case(API_HOST));
@@ -29,8 +28,21 @@ pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
-        || url.path() != BOOKMARKS_PATH
+        || !url.path().starts_with('/')
     {
+        return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
+    }
+    Ok(url)
+}
+
+/// Validates that a `next_url` returned by Pixiv's bookmark API points
+/// strictly to `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+    let url = validate_app_api_next_url(raw)?;
+    if url.path() != BOOKMARKS_PATH {
         return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
     }
     Ok(url)
@@ -138,6 +150,8 @@ struct OAuthUser {
     account: String,
     #[serde(default)]
     profile_image_urls: OAuthProfileImageUrls,
+    #[serde(default)]
+    is_premium: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -178,6 +192,7 @@ pub fn parse_auth_session(body: &str) -> Result<AuthSession, ApiError> {
             name: parsed.user.name,
             account: parsed.user.account,
             avatar_url,
+            is_premium: parsed.user.is_premium,
         },
     })
 }

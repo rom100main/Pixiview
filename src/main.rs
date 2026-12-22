@@ -17,7 +17,34 @@ use gpui_kit::{
     WindowDecorations, WindowOptions, point, px, rgb, size,
 };
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUpDown, Image, LogOut, UserRound]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        ArrowUpDown,
+        Bookmark,
+        ChevronLeft,
+        ChevronRight,
+        Compass,
+        ExternalLink,
+        Eye,
+        Globe,
+        Heart,
+        Image,
+        Layers,
+        Lock,
+        LogOut,
+        MessageSquare,
+        Pencil,
+        Rss,
+        Search,
+        Tag,
+        ThumbsUp,
+        Trophy,
+        UserCheck,
+        UserPlus,
+        UserRound
+    ]
+);
 
 struct AppAssets;
 

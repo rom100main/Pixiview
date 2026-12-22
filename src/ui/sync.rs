@@ -187,6 +187,10 @@ impl WorkspaceView {
                 cx.notify();
                 true
             }
+            SyncProgress::FollowedArtistsUpdated => {
+                self.schedule_index_reload(cx);
+                true
+            }
             SyncProgress::SessionRefreshed(session) => {
                 let stored = StoredSession {
                     refresh_token: session.refresh_token.clone(),
@@ -233,18 +237,25 @@ impl WorkspaceView {
         }
     }
 
-    /// Loads a fresh in-memory [`crate::db::BookmarkIndex`] snapshot from Turso off the UI thread.
+    /// Loads a fresh in-memory [`crate::db::BookmarkIndex`] snapshot and ranked followed artists
+    /// from Turso off the UI thread.
     pub fn schedule_index_reload(&mut self, cx: &Context<Self>) {
         let generation = self.browse.index_generation.bump();
         let store = self.store.clone();
 
         self.browse.index_task = Some(cx.spawn(async move |this, cx| {
             let result = run_on_tokio(async move {
-                store
+                let index = store
                     .load_index()
                     .await
                     .map(Arc::new)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                let followed = store
+                    .list_followed_artists_ranked()
+                    .await
+                    .map(Arc::from)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((index, followed))
             })
             .await
             .and_then(|inner| inner);
@@ -254,8 +265,9 @@ impl WorkspaceView {
                     return;
                 }
                 match result {
-                    Ok(index) => {
+                    Ok((index, followed)) => {
                         this.browse.index = Some(index);
+                        this.browse.followed_artists = followed;
                         this.browse.status = None;
                         this.apply_grid_filter(false, cx);
                     }

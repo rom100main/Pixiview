@@ -8,16 +8,17 @@ use url::Url;
 
 use super::parse::{
     body_snippet, classify_http_error, parse_auth_session, parse_retry_after,
-    parse_web_bookmark_tags_page, validate_bookmarks_next_url,
+    parse_web_bookmark_tags_page, validate_app_api_next_url, validate_bookmarks_next_url,
 };
 use super::runtime::{AbortOnDrop, shared_tokio_runtime};
 use super::types::{
     AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, RefreshToken,
-    TransportErrorKind, WebBookmarkTagsPage,
+    TransportErrorKind, UserPreviewsPage, WebBookmarkTagsPage,
 };
 
 const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
 const BOOKMARKS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmarks/illust";
+const USER_FOLLOWING_URL: &str = "https://app-api.pixiv.net/v1/user/following";
 const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
 // Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
 const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
@@ -179,6 +180,85 @@ impl PixivClient {
             .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
         };
 
+        let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
+            .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
+        let runtime = shared_tokio_runtime()?;
+        let client = self.http.clone();
+        let url_display = url.to_string();
+        let url_for_err = url_display.clone();
+
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .get(url)
+                .header(AUTHORIZATION, auth_header)
+                .header(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"))
+                .send()
+                .await
+                .map_err(|error| {
+                    eprintln!("[pixiview][api] GET {url_for_err} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][api] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
+            return Err(classify_http_error(status, retry_after, &body));
+        }
+
+        serde_json::from_str(&body).map_err(|error| {
+            eprintln!(
+                "[pixiview][api] GET {url_display} -> JSON decode error: {error} body={}",
+                body_snippet(&body)
+            );
+            ApiError::Decode
+        })
+    }
+
+    /// Fetches a single page of users followed by `user_id` (`public` or `private`),
+    /// or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn user_following_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> Result<UserPreviewsPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_app_api_next_url(raw)?
+        } else {
+            Url::parse_with_params(
+                USER_FOLLOWING_URL,
+                [
+                    ("filter", "for_android".to_owned()),
+                    ("user_id", user_id.to_string()),
+                    ("restrict", restrict.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build following URL"))?
+        };
+        self.get_app_api_json(access_token, url).await
+    }
+
+    pub(super) async fn get_app_api_json<T: serde::de::DeserializeOwned>(
+        &self,
+        access_token: &AccessToken,
+        url: Url,
+    ) -> Result<T, ApiError> {
         let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
             .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
         let runtime = shared_tokio_runtime()?;

@@ -14,8 +14,8 @@ use super::{BookmarkApi, SyncConfig, SyncProgress, run_bookmark_sync};
 use crate::db::{BookmarkStore, FilterState};
 use crate::pixiv::{
     AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivAccount,
-    PixivIllust, PixivImageUrls, PixivTag, PixivUser, PixivUserProfileImages, RefreshToken,
-    WebBookmarkTagEntry, WebBookmarkTagsPage,
+    PixivIllust, PixivImageUrls, PixivMetaSinglePage, PixivTag, PixivUser, PixivUserProfileImages,
+    RefreshToken, UserPreviewsPage, WebBookmarkTagEntry, WebBookmarkTagsPage,
 };
 
 type PageQueue = VecDeque<Result<BookmarkPage, ApiError>>;
@@ -108,6 +108,16 @@ impl BookmarkApi for MockApi {
         std::future::ready(next)
     }
 
+    fn fetch_following_page(
+        &self,
+        _access_token: &AccessToken,
+        _user_id: i64,
+        _restrict: BookmarkRestrict,
+        _next_url: Option<&str>,
+    ) -> impl Future<Output = Result<UserPreviewsPage, ApiError>> + Send {
+        std::future::ready(Ok(UserPreviewsPage::default()))
+    }
+
     fn refresh_auth(
         &self,
         _refresh_token: &RefreshToken,
@@ -132,6 +142,7 @@ fn test_session(user_id: i64) -> AuthSession {
             name: "Tester".to_owned(),
             account: "tester".to_owned(),
             avatar_url: None,
+            is_premium: false,
         },
     }
 }
@@ -149,6 +160,7 @@ fn test_illust(id: i64, title: &str) -> PixivIllust {
         sanity_level: 2,
         total_view: 100,
         total_bookmarks: 50,
+        is_bookmarked: true,
         visible: true,
         x_restrict: 0,
         illust_ai_type: 1,
@@ -157,6 +169,7 @@ fn test_illust(id: i64, title: &str) -> PixivIllust {
             medium: format!("https://i.pximg.net/c/540x540_70/{id}_master1200.jpg"),
             large: None,
         },
+        meta_single_page: PixivMetaSinglePage::default(),
         meta_pages: Vec::new(),
         tools: Vec::new(),
         user: PixivUser {

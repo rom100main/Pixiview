@@ -2,6 +2,7 @@
 mod auth;
 mod filters;
 mod grid;
+mod navigation;
 mod projection;
 mod shell;
 mod sync;
@@ -22,13 +23,20 @@ use gpui_kit::{
 };
 
 use self::auth::AuthState;
+use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::sync::SyncState;
-use crate::db::{BookmarkIndex, BookmarkStore, FilterState, IndexedTagEntry, SortOrder};
+use crate::db::{
+    BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
+};
 use crate::pixiv::PixivClient;
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(30);
-/// Symmetric `px_4` left + right padding (16px each) matching the header controls.
+/// Left sidebar width (`w_56` = 14rem = 224px).
+const LEFT_SIDEBAR_PX: f32 = 224.0;
+/// Right favorites-editor sidebar width (`w_64` = 16rem = 256px).
+const RIGHT_SIDEBAR_PX: f32 = 256.0;
+/// Symmetric `px_4` left + right padding (16px each) inside the central pane.
 const GRID_HORIZONTAL_PADDING_PX: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,12 +54,29 @@ impl Generation {
     }
 }
 
+struct NavState {
+    pub page: Page,
+    pub global_query: String,
+    pub history: NavigationHistory<NavigationSnapshot>,
+}
+
+impl Default for NavState {
+    fn default() -> Self {
+        Self {
+            page: Page::Bookmarks,
+            global_query: String::new(),
+            history: NavigationHistory::default(),
+        }
+    }
+}
+
 struct BrowseState {
     filter: FilterState,
     index: Option<Arc<BookmarkIndex>>,
     illust_indices: Arc<[u32]>,
     unfiltered_tags: Arc<[IndexedTagEntry]>,
     visible_tags: Arc<[IndexedTagEntry]>,
+    followed_artists: Arc<[FollowedArtistRow]>,
     total_count: usize,
     index_generation: Generation,
     index_task: Option<Task<()>>,
@@ -67,6 +92,7 @@ impl Default for BrowseState {
             illust_indices: Arc::from([]),
             unfiltered_tags: Arc::from([]),
             visible_tags: Arc::from([]),
+            followed_artists: Arc::from([]),
             total_count: 0,
             index_generation: Generation::default(),
             index_task: None,
@@ -81,12 +107,15 @@ pub struct WorkspaceView {
     client: PixivClient,
     store: BookmarkStore,
     window_handle: AnyWindowHandle,
+    nav: NavState,
     auth: AuthState,
     sync: SyncState,
     browse: BrowseState,
+    global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
+    following_scroll: UniformListScrollHandle,
     tag_list_scroll: UniformListScrollHandle,
     content_scroll: ListState,
     synced_grid_rows: usize,
@@ -102,6 +131,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let global_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search Pixiv illustrations or artists…")
+        });
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search bookmarks (title, artist, caption, tags)…")
@@ -115,6 +147,8 @@ impl WorkspaceView {
         let sort_select =
             cx.new(|cx| SelectState::new(sort_labels, Some(IndexPath::default()), window, cx));
 
+        let global_search_sub =
+            cx.subscribe_in(&global_search_input, window, Self::on_global_search_event);
         let search_sub = cx.subscribe_in(&search_input, window, Self::on_search_input_event);
         let tag_search_sub =
             cx.subscribe_in(&tag_search_input, window, Self::on_tag_search_input_event);
@@ -124,17 +158,86 @@ impl WorkspaceView {
             client,
             store,
             window_handle: window.window_handle(),
+            nav: NavState::default(),
             auth: AuthState::default(),
             sync: SyncState::default(),
             browse: BrowseState::default(),
+            global_search_input,
             search_input,
             tag_search_input,
             sort_select,
+            following_scroll: UniformListScrollHandle::new(),
             tag_list_scroll: UniformListScrollHandle::new(),
             content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             synced_grid_rows: 0,
-            last_tile_px: 180.0,
-            _subscriptions: vec![search_sub, tag_search_sub, sort_sub],
+            last_tile_px: 150.0,
+            _subscriptions: vec![global_search_sub, search_sub, tag_search_sub, sort_sub],
+        }
+    }
+
+    fn current_snapshot(&self) -> NavigationSnapshot {
+        NavigationSnapshot {
+            page: self.nav.page.clone(),
+            global_query: self.nav.global_query.clone(),
+        }
+    }
+
+    pub(super) fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.nav.page == page {
+            return;
+        }
+        let snapshot = self.current_snapshot();
+        self.nav.history.push(snapshot);
+        self.nav.page = page;
+        cx.notify();
+    }
+
+    pub(super) fn open_search_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = query.trim().to_owned();
+        if self.nav.page != Page::Search || self.nav.global_query != trimmed {
+            let snapshot = self.current_snapshot();
+            self.nav.history.push(snapshot);
+        }
+        self.nav.global_query.clone_from(&trimmed);
+        self.global_search_input
+            .update(cx, |input, cx| input.set_value(trimmed, window, cx));
+        self.nav.page = Page::Search;
+        cx.notify();
+    }
+
+    pub(super) fn history_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current_snapshot();
+        let target = if back {
+            self.nav.history.step_back(current)
+        } else {
+            self.nav.history.step_forward(current)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        self.nav.page = target.page;
+        self.nav.global_query.clone_from(&target.global_query);
+        self.global_search_input.update(cx, |input, cx| {
+            input.set_value(target.global_query, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn on_global_search_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            let query = input.read(cx).value().to_string();
+            self.open_search_query(&query, window, cx);
         }
     }
 
@@ -203,9 +306,13 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn sync_content_list(&mut self, window: &Window) {
+    pub(super) fn central_available_width(window: &Window) -> f32 {
         let viewport_width: f32 = window.viewport_size().width.into();
-        let available_width = (viewport_width - GRID_HORIZONTAL_PADDING_PX).max(0.0);
+        (viewport_width - LEFT_SIDEBAR_PX - RIGHT_SIDEBAR_PX - GRID_HORIZONTAL_PADDING_PX).max(0.0)
+    }
+
+    pub(super) fn sync_content_list(&mut self, window: &Window) {
+        let available_width = Self::central_available_width(window);
         let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
         let row_count = grid_row_count(self.browse.illust_indices.len());
         let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;

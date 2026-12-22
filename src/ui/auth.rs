@@ -221,6 +221,8 @@ impl WorkspaceView {
         self.browse.index_task = None;
         self.browse.search_debounce_task = None;
         self.browse.index_generation.advance();
+        self.browse.followed_artists = std::sync::Arc::from([]);
+        self.nav.history.clear();
 
         if let Some(login) = &mut self.auth.login {
             login.set_visible(false, cx);

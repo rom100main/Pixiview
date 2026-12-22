@@ -48,6 +48,8 @@ pub struct PixivAccount {
     pub name: String,
     pub account: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub is_premium: bool,
 }
 
 /// Active OAuth + optional web session holding short-lived access token, long-lived refresh token,
@@ -131,6 +133,14 @@ pub struct PixivUser {
     pub is_followed: bool,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PixivMetaSinglePage {
+    #[serde(default)]
+    pub original_image_url: Option<String>,
+}
+
+#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct PixivIllust {
     #[serde(deserialize_with = "deserialize_i64_or_string")]
@@ -160,6 +170,8 @@ pub struct PixivIllust {
     #[serde(default)]
     pub total_bookmarks: i64,
     #[serde(default)]
+    pub is_bookmarked: bool,
+    #[serde(default)]
     pub visible: bool,
     #[serde(default)]
     pub x_restrict: i64,
@@ -167,6 +179,8 @@ pub struct PixivIllust {
     pub illust_ai_type: i64,
     #[serde(default)]
     pub image_urls: PixivImageUrls,
+    #[serde(default)]
+    pub meta_single_page: PixivMetaSinglePage,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub meta_pages: Vec<serde_json::Value>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -180,6 +194,25 @@ pub struct PixivIllust {
 pub struct BookmarkPage {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub illusts: Vec<PixivIllust>,
+    #[serde(default)]
+    pub next_url: Option<String>,
+}
+
+/// Artist preview row returned by `/v1/user/following`, `/v1/search/user`, and `/v1/user/related`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+pub struct UserPreview {
+    pub user: PixivUser,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub illusts: Vec<PixivIllust>,
+    #[serde(default)]
+    pub is_muted: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct UserPreviewsPage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub user_previews: Vec<UserPreview>,
     #[serde(default)]
     pub next_url: Option<String>,
 }

@@ -21,11 +21,11 @@ use self::state::{
     clear_web_tags_resume_state, ensure_owner_matches, resume_stream_done_key,
     resume_tags_done_key,
 };
-use self::streams::{sync_bookmark_metadata, sync_user_bookmark_tags};
+use self::streams::{sync_bookmark_metadata, sync_followed_artists, sync_user_bookmark_tags};
 use crate::db::BookmarkStore;
 use crate::pixiv::{
     AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivClient,
-    RefreshToken, WebBookmarkTagsPage, sleep_abortable,
+    RefreshToken, UserPreviewsPage, WebBookmarkTagsPage, sleep_abortable,
 };
 
 /// Live events emitted by [`run_bookmark_sync`] to keep the UI synchronized.
@@ -43,6 +43,7 @@ pub enum SyncProgress {
         new_count: usize,
         dirty: bool,
     },
+    FollowedArtistsUpdated,
     SessionRefreshed(AuthSession),
     ReauthRequired(String),
     Completed {
@@ -93,6 +94,14 @@ pub trait BookmarkApi: Send + Sync {
         limit: usize,
     ) -> impl Future<Output = Result<WebBookmarkTagsPage, ApiError>> + Send;
 
+    fn fetch_following_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> impl Future<Output = Result<UserPreviewsPage, ApiError>> + Send;
+
     fn refresh_auth(
         &self,
         refresh_token: &RefreshToken,
@@ -119,6 +128,16 @@ impl BookmarkApi for PixivClient {
         limit: usize,
     ) -> impl Future<Output = Result<WebBookmarkTagsPage, ApiError>> + Send {
         self.web_bookmark_tags_page(php_session_id, user_id, restrict, offset, limit)
+    }
+
+    fn fetch_following_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> impl Future<Output = Result<UserPreviewsPage, ApiError>> + Send {
+        self.user_following_page(access_token, user_id, restrict, next_url)
     }
 
     fn refresh_auth(
@@ -320,6 +339,12 @@ async fn run_bookmark_sync_inner<A: BookmarkApi>(
             .await
             .map_err(|error| error.to_string())?;
         clear_web_tags_resume_state(store).await;
+    }
+
+    if let PhaseOutcome::ReauthRequired(reason) =
+        sync_followed_artists(&ctx, &mut session, &mut totals).await?
+    {
+        return Ok((PhaseOutcome::ReauthRequired(reason), totals));
     }
 
     Ok((PhaseOutcome::Done, totals))
