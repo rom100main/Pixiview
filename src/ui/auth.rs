@@ -43,7 +43,7 @@ impl WorkspaceView {
             );
             return false;
         }
-        self.schedule_query(cx);
+        self.schedule_index_reload(cx);
         self.refresh_with_token(stored.refresh_token, stored.php_session_id, window, cx);
         true
     }
@@ -177,7 +177,7 @@ impl WorkspaceView {
             self.auth.status = None;
         }
         self.auth.session = Some(session);
-        self.schedule_query(cx);
+        self.schedule_index_reload(cx);
         self.start_sync(cx);
     }
 
@@ -218,10 +218,9 @@ impl WorkspaceView {
         self.sync.retry = None;
         self.sync.last_status = None;
         self.sync.status = None;
-        self.browse.query_task = None;
+        self.browse.index_task = None;
         self.browse.search_debounce_task = None;
-        self.browse.tag_search_debounce_task = None;
-        self.browse.query_generation.advance();
+        self.browse.index_generation.advance();
 
         if let Some(login) = &mut self.auth.login {
             login.set_visible(false, cx);

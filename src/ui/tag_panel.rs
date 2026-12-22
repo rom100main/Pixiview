@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::WorkspaceView;
-use crate::db::{TagFilterState, TagRow};
+use crate::db::{IndexedTagEntry, IndexedTagMeta, TagFilterState};
 
 impl WorkspaceView {
     fn render_active_tag_chips(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -59,11 +59,16 @@ impl WorkspaceView {
         Some(bar.into_any_element())
     }
 
-    fn render_tag_row(index: usize, tag: &TagRow, cx: &Context<Self>) -> AnyElement {
-        let include_name = tag.name.clone();
-        let exclude_name = tag.name.clone();
-        let is_included = tag.state == TagFilterState::Included;
-        let is_excluded = tag.state == TagFilterState::Excluded;
+    fn render_tag_row(
+        index: usize,
+        meta: &IndexedTagMeta,
+        entry: IndexedTagEntry,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let include_name = meta.name.clone();
+        let exclude_name = meta.name.clone();
+        let is_included = entry.state == TagFilterState::Included;
+        let is_excluded = entry.state == TagFilterState::Excluded;
 
         let include_btn = if is_included {
             Button::new(SharedString::from(format!("tag-inc-{index}")))
@@ -71,14 +76,14 @@ impl WorkspaceView {
                 .xsmall()
                 .icon(IconName::Plus)
                 .tooltip("Remove included tag")
-                .accessibility_label(format!("Remove included tag {}", tag.name))
+                .accessibility_label(format!("Remove included tag {}", meta.name))
         } else {
             Button::new(SharedString::from(format!("tag-inc-{index}")))
                 .ghost()
                 .xsmall()
                 .icon(IconName::Plus)
                 .tooltip("Include tag")
-                .accessibility_label(format!("Include tag {}", tag.name))
+                .accessibility_label(format!("Include tag {}", meta.name))
         }
         .on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_include_tag(&include_name, cx);
@@ -90,14 +95,14 @@ impl WorkspaceView {
                 .xsmall()
                 .icon(IconName::Minus)
                 .tooltip("Remove excluded tag")
-                .accessibility_label(format!("Remove excluded tag {}", tag.name))
+                .accessibility_label(format!("Remove excluded tag {}", meta.name))
         } else {
             Button::new(SharedString::from(format!("tag-exc-{index}")))
                 .ghost()
                 .xsmall()
                 .icon(IconName::Minus)
                 .tooltip("Exclude tag")
-                .accessibility_label(format!("Exclude tag {}", tag.name))
+                .accessibility_label(format!("Exclude tag {}", meta.name))
         }
         .on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_exclude_tag(&exclude_name, cx);
@@ -124,9 +129,9 @@ impl WorkspaceView {
                             .text_sm()
                             .text_color(cx.theme().foreground)
                             .truncate()
-                            .child(tag.name.clone()),
+                            .child(meta.name.clone()),
                     )
-                    .when_some(tag.translated_name.as_ref(), |row, translated| {
+                    .when_some(meta.translated_name.as_ref(), |row, translated| {
                         row.child(
                             div()
                                 .text_xs()
@@ -146,7 +151,7 @@ impl WorkspaceView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .px_1()
-                            .child(tag.count.to_string()),
+                            .child(entry.count.to_string()),
                     )
                     .child(include_btn)
                     .child(exclude_btn),
@@ -155,7 +160,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_tag_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let tag_count = self.browse.tags.len();
+        let tag_count = self.browse.visible_tags.len();
 
         let list_body = if tag_count == 0 {
             h_flex()
@@ -175,10 +180,14 @@ impl WorkspaceView {
                         "tag-list",
                         tag_count,
                         cx.processor(|this, range: Range<usize>, _, cx| {
+                            let Some(index) = this.browse.index.as_ref() else {
+                                return Vec::new();
+                            };
                             range
                                 .filter_map(|ix| {
-                                    let tag = this.browse.tags.get(ix)?;
-                                    Some(Self::render_tag_row(ix, tag, cx))
+                                    let entry = *this.browse.visible_tags.get(ix)?;
+                                    let meta = index.tag(entry.tag_idx)?;
+                                    Some(Self::render_tag_row(ix, meta, entry, cx))
                                 })
                                 .collect::<Vec<_>>()
                         }),

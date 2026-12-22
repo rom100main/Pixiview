@@ -182,7 +182,7 @@ impl WorkspaceView {
                 self.sync.retry = None;
                 self.sync.countdown_task = None;
                 if dirty {
-                    self.schedule_query(cx);
+                    self.schedule_index_reload(cx);
                 }
                 cx.notify();
                 true
@@ -214,7 +214,9 @@ impl WorkspaceView {
                 } else {
                     format!("Last sync: up to date ({fetched} checked)")
                 });
-                self.schedule_query(cx);
+                if new_count > 0 || self.browse.index.is_none() {
+                    self.schedule_index_reload(cx);
+                }
                 cx.notify();
                 false
             }
@@ -231,38 +233,37 @@ impl WorkspaceView {
         }
     }
 
-    /// Queries the local Turso database for the current filter state off the UI thread.
-    pub fn schedule_query(&mut self, cx: &Context<Self>) {
-        let generation = self.browse.query_generation.bump();
+    /// Loads a fresh in-memory [`crate::db::BookmarkIndex`] snapshot from Turso off the UI thread.
+    pub fn schedule_index_reload(&mut self, cx: &Context<Self>) {
+        let generation = self.browse.index_generation.bump();
         let store = self.store.clone();
-        let filter = self.browse.filter.clone();
 
-        self.browse.query_task = Some(cx.spawn(async move |this, cx| {
+        self.browse.index_task = Some(cx.spawn(async move |this, cx| {
             let result = run_on_tokio(async move {
                 store
-                    .query_workspace(&filter)
+                    .load_index()
                     .await
+                    .map(Arc::new)
                     .map_err(|error| error.to_string())
             })
             .await
             .and_then(|inner| inner);
 
             let _ = this.update(cx, |this, cx| {
-                if this.browse.query_generation != generation {
+                if this.browse.index_generation != generation {
                     return;
                 }
                 match result {
-                    Ok(res) => {
-                        this.browse.illusts = Arc::from(res.illusts);
-                        this.browse.tags = Arc::from(res.tags);
-                        this.browse.total_count = res.total_count;
+                    Ok(index) => {
+                        this.browse.index = Some(index);
                         this.browse.status = None;
+                        this.apply_grid_filter(false, cx);
                     }
                     Err(error) => {
                         this.browse.status = Some(error);
+                        cx.notify();
                     }
                 }
-                cx.notify();
             });
         }));
     }

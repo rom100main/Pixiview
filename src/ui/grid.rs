@@ -57,7 +57,7 @@ impl WorkspaceView {
     }
 
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
-        let range = row_slice_range(row_index, self.browse.illusts.len());
+        let range = row_slice_range(row_index, self.browse.illust_indices.len());
         let rendered_count = range.len();
         let mut row = h_flex()
             .w_full()
@@ -65,9 +65,14 @@ impl WorkspaceView {
             .gap(px(GRID_GAP_PX))
             .pb(px(GRID_GAP_PX));
 
-        if let Some(slice) = self.browse.illusts.get(range) {
-            for illust in slice {
-                row = row.child(Self::render_illust_card(illust, tile_px, cx));
+        if let (Some(index), Some(slice)) = (
+            self.browse.index.as_ref(),
+            self.browse.illust_indices.get(range),
+        ) {
+            for &illust_idx in slice {
+                if let Some(illust) = index.illust(illust_idx) {
+                    row = row.child(Self::render_illust_card(illust, tile_px, cx));
+                }
             }
         }
 
@@ -88,7 +93,7 @@ impl WorkspaceView {
             .or(self.browse.status.as_ref())
             .cloned();
 
-        let empty_section = if self.browse.illusts.is_empty() {
+        let empty_section = if self.browse.illust_indices.is_empty() {
             if self.sync.syncing {
                 let status_line = self
                     .sync

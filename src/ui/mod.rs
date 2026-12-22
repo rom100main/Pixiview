@@ -17,18 +17,17 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, ListAlignment, ListState, Subscription,
-    Task, UniformListScrollHandle, Window, px,
+    AnyWindowHandle, AppContext as _, Context, Entity, ListAlignment, ListOffset, ListState,
+    Subscription, Task, UniformListScrollHandle, Window, px,
 };
 
 use self::auth::AuthState;
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::sync::SyncState;
-use crate::db::{BookmarkStore, FilterState, IllustCard, SortOrder, TagRow};
+use crate::db::{BookmarkIndex, BookmarkStore, FilterState, IndexedTagEntry, SortOrder};
 use crate::pixiv::PixivClient;
 
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
-const TAG_SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(30);
 /// Symmetric `px_4` left + right padding (16px each) matching the header controls.
 const GRID_HORIZONTAL_PADDING_PX: f32 = 32.0;
 
@@ -49,13 +48,14 @@ impl Generation {
 
 struct BrowseState {
     filter: FilterState,
-    illusts: Arc<[IllustCard]>,
-    tags: Arc<[TagRow]>,
+    index: Option<Arc<BookmarkIndex>>,
+    illust_indices: Arc<[u32]>,
+    unfiltered_tags: Arc<[IndexedTagEntry]>,
+    visible_tags: Arc<[IndexedTagEntry]>,
     total_count: usize,
-    query_generation: Generation,
-    query_task: Option<Task<()>>,
+    index_generation: Generation,
+    index_task: Option<Task<()>>,
     search_debounce_task: Option<Task<()>>,
-    tag_search_debounce_task: Option<Task<()>>,
     status: Option<String>,
 }
 
@@ -63,13 +63,14 @@ impl Default for BrowseState {
     fn default() -> Self {
         Self {
             filter: FilterState::default(),
-            illusts: Arc::from([]),
-            tags: Arc::from([]),
+            index: None,
+            illust_indices: Arc::from([]),
+            unfiltered_tags: Arc::from([]),
+            visible_tags: Arc::from([]),
             total_count: 0,
-            query_generation: Generation::default(),
-            query_task: None,
+            index_generation: Generation::default(),
+            index_task: None,
             search_debounce_task: None,
-            tag_search_debounce_task: None,
             status: None,
         }
     }
@@ -175,27 +176,12 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = input.read(cx).value().to_string();
-        match event {
-            InputEvent::Change => {
-                self.browse.tag_search_debounce_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(TAG_SEARCH_DEBOUNCE).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.browse.filter.tag_search_query != value {
-                            this.browse.filter.tag_search_query = value;
-                            this.on_filter_changed(cx);
-                        }
-                    });
-                }));
+        if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+            let value = input.read(cx).value().to_string();
+            if self.browse.filter.tag_search_query != value {
+                self.browse.filter.tag_search_query = value;
+                self.apply_tag_search(cx);
             }
-            InputEvent::PressEnter { .. } => {
-                self.browse.tag_search_debounce_task = None;
-                if self.browse.filter.tag_search_query != value {
-                    self.browse.filter.tag_search_query = value;
-                    self.on_filter_changed(cx);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -213,7 +199,7 @@ impl WorkspaceView {
             && self.browse.filter.sort != sort
         {
             self.browse.filter.sort = sort;
-            self.on_filter_changed(cx);
+            self.apply_sort_only(cx);
         }
     }
 
@@ -221,7 +207,7 @@ impl WorkspaceView {
         let viewport_width: f32 = window.viewport_size().width.into();
         let available_width = (viewport_width - GRID_HORIZONTAL_PADDING_PX).max(0.0);
         let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
-        let row_count = grid_row_count(self.browse.illusts.len());
+        let row_count = grid_row_count(self.browse.illust_indices.len());
         let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
 
         if row_count != self.synced_grid_rows || tile_changed {
@@ -232,9 +218,48 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn on_filter_changed(&mut self, cx: &mut Context<Self>) {
-        self.schedule_query(cx);
+    pub(super) fn apply_tag_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = &self.browse.index {
+            self.browse.visible_tags = index.filter_tags(
+                &self.browse.unfiltered_tags,
+                &self.browse.filter.tag_search_query,
+            );
+        }
         cx.notify();
+    }
+
+    pub(super) fn apply_sort_only(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = &self.browse.index {
+            self.browse.illust_indices = index.query_illusts_only(&self.browse.filter);
+            self.browse.total_count = self.browse.illust_indices.len();
+            self.content_scroll.scroll_to(ListOffset::default());
+        } else {
+            self.schedule_index_reload(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_grid_filter(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
+        if let Some(index) = &self.browse.index {
+            let result = index.query(&self.browse.filter);
+            self.browse.illust_indices = result.illust_indices;
+            self.browse.total_count = self.browse.illust_indices.len();
+            self.browse.unfiltered_tags = result.unfiltered_tags;
+            self.browse.visible_tags = index.filter_tags(
+                &self.browse.unfiltered_tags,
+                &self.browse.filter.tag_search_query,
+            );
+            if reset_scroll {
+                self.content_scroll.scroll_to(ListOffset::default());
+            }
+        } else {
+            self.schedule_index_reload(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.apply_grid_filter(true, cx);
     }
 
     pub(super) fn toggle_include_tag(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -250,7 +275,6 @@ impl WorkspaceView {
     /// Resets all search, sort, checkbox, and tag filters back to v1 defaults.
     pub fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browse.search_debounce_task = None;
-        self.browse.tag_search_debounce_task = None;
         self.browse.filter.reset();
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
