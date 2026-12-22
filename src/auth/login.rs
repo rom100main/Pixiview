@@ -7,6 +7,26 @@ use wry::{NewWindowResponse, Theme, WebContext, WebViewBuilder};
 
 use super::LoginError;
 use super::pkce::{PkceChallenge, extract_auth_code};
+use crate::pixiv::PhpSessionId;
+
+fn host_matches_suffix(host: &str, suffix: &str) -> bool {
+    host.eq_ignore_ascii_case(suffix)
+        || (host.len() > suffix.len()
+            && host
+                .get(host.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+            && host
+                .as_bytes()
+                .get(host.len().saturating_sub(suffix.len()).saturating_sub(1))
+                == Some(&b'.'))
+}
+
+fn is_pixiv_domain(domain: Option<&str>) -> bool {
+    domain.is_some_and(|domain| {
+        let trimmed = domain.trim_start_matches('.');
+        host_matches_suffix(trimmed, "pixiv.net")
+    })
+}
 
 fn is_safe_https_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw) else {
@@ -104,6 +124,18 @@ impl LoginView {
         self.pkce.verifier()
     }
 
+    /// Reads the `PHPSESSID` web session cookie from the embedded Pixiv sign-in `WebView`,
+    /// scoped strictly to `pixiv.net` domains.
+    #[must_use]
+    pub fn php_session_id(&self, cx: &App) -> Option<PhpSessionId> {
+        let cookies = self.view.read(cx).raw().cookies().ok()?;
+        cookies.into_iter().find_map(|cookie| {
+            let value = cookie.value().trim();
+            (cookie.name() == "PHPSESSID" && !value.is_empty() && is_pixiv_domain(cookie.domain()))
+                .then(|| PhpSessionId::from(value.to_owned()))
+        })
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &App) {
         if self.last_visible == Some(visible) {
             return;
@@ -115,7 +147,19 @@ impl LoginView {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_allowed_navigation_url, is_allowed_popup_url};
+    use super::{is_allowed_navigation_url, is_allowed_popup_url, is_pixiv_domain};
+
+    #[test]
+    fn matches_only_pixiv_cookie_domains() {
+        assert!(is_pixiv_domain(Some("pixiv.net")));
+        assert!(is_pixiv_domain(Some(".pixiv.net")));
+        assert!(is_pixiv_domain(Some("www.pixiv.net")));
+        assert!(is_pixiv_domain(Some("accounts.pixiv.net")));
+        assert!(is_pixiv_domain(Some(".PIXIV.NET")));
+        assert!(!is_pixiv_domain(Some("evilpixiv.net")));
+        assert!(!is_pixiv_domain(Some("pixiv.net.evil.test")));
+        assert!(!is_pixiv_domain(None));
+    }
 
     #[test]
     fn navigation_filter_permits_https_and_frames_and_blocks_unsafe_schemes() {

@@ -25,7 +25,7 @@ use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 
 use crate::auth::{LoginView, StoredSession, clear_session, load_session, save_session};
 use crate::db::{BookmarkStore, FilterState, IllustCard, SortOrder, TagRow};
-use crate::pixiv::{ApiError, AuthSession, PixivClient, RefreshToken, run_on_tokio};
+use crate::pixiv::{ApiError, AuthSession, PhpSessionId, PixivClient, RefreshToken, run_on_tokio};
 use crate::sync::{SyncConfig, SyncProgress, run_bookmark_sync};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
@@ -357,7 +357,7 @@ impl WorkspaceView {
             return false;
         };
         self.schedule_query(cx);
-        self.refresh_with_token(stored.refresh_token, window, cx);
+        self.refresh_with_token(stored.refresh_token, stored.php_session_id, window, cx);
         true
     }
 
@@ -388,6 +388,11 @@ impl WorkspaceView {
     }
 
     fn complete_oauth_login(&mut self, code: String, verifier: String, cx: &mut Context<Self>) {
+        let php_session_id = self
+            .auth
+            .login
+            .as_ref()
+            .and_then(|login| login.php_session_id(cx));
         if let Some(login) = &mut self.auth.login {
             login.set_visible(false, cx);
         }
@@ -407,7 +412,10 @@ impl WorkspaceView {
                 }
                 this.auth.restoring = false;
                 match result {
-                    Ok(session) => this.apply_authenticated_session(session, cx),
+                    Ok(mut session) => {
+                        session.php_session_id = php_session_id;
+                        this.apply_authenticated_session(session, cx);
+                    }
                     Err(error) => {
                         this.auth.status = Some(error.to_string());
                     }
@@ -420,6 +428,7 @@ impl WorkspaceView {
     fn refresh_with_token(
         &mut self,
         refresh_token: RefreshToken,
+        php_session_id: Option<PhpSessionId>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -431,7 +440,12 @@ impl WorkspaceView {
         cx.notify();
 
         self.auth.auth_task = Some(cx.spawn(async move |this, cx| {
-            let result = client.refresh_session(&refresh_token).await;
+            let result = client.refresh_session(&refresh_token).await.map(|mut s| {
+                if s.php_session_id.is_none() {
+                    s.php_session_id = php_session_id;
+                }
+                s
+            });
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.handle_refresh_result(generation, result, window, cx);
@@ -467,6 +481,7 @@ impl WorkspaceView {
     fn apply_authenticated_session(&mut self, session: AuthSession, cx: &mut Context<Self>) {
         let stored = StoredSession {
             refresh_token: session.refresh_token.clone(),
+            php_session_id: session.php_session_id.clone(),
             user: session.user.clone(),
         };
         if let Err(error) = save_session(&stored) {
@@ -583,6 +598,7 @@ impl WorkspaceView {
             SyncProgress::SessionRefreshed(session) => {
                 let stored = StoredSession {
                     refresh_token: session.refresh_token.clone(),
+                    php_session_id: session.php_session_id.clone(),
                     user: session.user.clone(),
                 };
                 let _ = save_session(&stored);

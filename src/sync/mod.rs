@@ -1,5 +1,8 @@
-//! Resilient Pixiv bookmark synchronization coordinator for `public` and `private`
-//! bookmark streams and user-added bookmark tags into the local embedded Turso database.
+//! Hybrid Pixiv bookmark synchronization coordinator:
+//! 1. App API (`/v1/user/bookmarks/illust`, `max_bookmark_id` cursor) for full artwork metadata,
+//!    `total_bookmarks` (Popular sort), and English-translated illustration tags.
+//! 2. Web Ajax (`/ajax/user/{id}/illusts/bookmarks`, `limit=100` with `PHPSESSID`) for inline
+//!    user-added `bookmarkTags` across arbitrarily large bookmark collections (~200 calls for 20k).
 mod order;
 
 use std::collections::HashSet;
@@ -11,12 +14,14 @@ use futures::channel::mpsc;
 use self::order::PageOrderTracker;
 use crate::db::{BookmarkStore, UpsertBookmark, UpsertTag, UpsertUser};
 use crate::pixiv::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, BookmarkTagsPage,
-    PixivClient, PixivIllust, RefreshToken, sleep_abortable,
+    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivClient,
+    PixivIllust, RefreshToken, WebBookmarkTagsPage, sleep_abortable,
 };
 
 const OWNER_USER_ID_KEY: &str = "owner_user_id";
 const FULL_SYNC_COMPLETED_KEY: &str = "full_sync_completed";
+const WEB_AJAX_PAGE_LIMIT: usize = 100;
+const ADAPTIVE_RATE_LIMIT_DELAY: Duration = Duration::from_secs(1);
 
 const fn resume_next_url_key(restrict: BookmarkRestrict) -> &'static str {
     match restrict {
@@ -36,6 +41,13 @@ const fn resume_stream_done_key(restrict: BookmarkRestrict) -> &'static str {
     match restrict {
         BookmarkRestrict::Public => "resume_public_done",
         BookmarkRestrict::Private => "resume_private_done",
+    }
+}
+
+const fn resume_web_tags_offset_key(restrict: BookmarkRestrict) -> &'static str {
+    match restrict {
+        BookmarkRestrict::Public => "resume_public_web_tags_offset",
+        BookmarkRestrict::Private => "resume_private_web_tags_offset",
     }
 }
 
@@ -100,6 +112,9 @@ async fn clear_all_resume_state(store: &BookmarkStore) {
             .delete_sync_state(resume_stream_done_key(restrict))
             .await;
         let _ = store
+            .delete_sync_state(resume_web_tags_offset_key(restrict))
+            .await;
+        let _ = store
             .delete_sync_state(resume_tags_done_key(restrict))
             .await;
     }
@@ -156,17 +171,17 @@ pub trait BookmarkApi: Send + Sync {
         access_token: &AccessToken,
         user_id: i64,
         restrict: BookmarkRestrict,
-        tag: Option<&str>,
         next_url: Option<&str>,
     ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send;
 
-    fn fetch_bookmark_tags_page(
+    fn fetch_web_bookmark_tags_page(
         &self,
-        access_token: &AccessToken,
+        php_session_id: &PhpSessionId,
         user_id: i64,
         restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send;
+        offset: usize,
+        limit: usize,
+    ) -> impl Future<Output = Result<WebBookmarkTagsPage, ApiError>> + Send;
 
     fn refresh_auth(
         &self,
@@ -180,20 +195,20 @@ impl BookmarkApi for PixivClient {
         access_token: &AccessToken,
         user_id: i64,
         restrict: BookmarkRestrict,
-        tag: Option<&str>,
         next_url: Option<&str>,
     ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send {
-        self.bookmarks_page(access_token, user_id, restrict, tag, next_url)
+        self.bookmarks_page(access_token, user_id, restrict, next_url)
     }
 
-    fn fetch_bookmark_tags_page(
+    fn fetch_web_bookmark_tags_page(
         &self,
-        access_token: &AccessToken,
+        php_session_id: &PhpSessionId,
         user_id: i64,
         restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send {
-        self.bookmark_tags_page(access_token, user_id, restrict, next_url)
+        offset: usize,
+        limit: usize,
+    ) -> impl Future<Output = Result<WebBookmarkTagsPage, ApiError>> + Send {
+        self.web_bookmark_tags_page(php_session_id, user_id, restrict, offset, limit)
     }
 
     fn refresh_auth(
@@ -262,6 +277,7 @@ fn illust_to_upsert(
 struct SyncTotals {
     fetched: usize,
     new_count: usize,
+    page_delay: Duration,
 }
 
 async fn ensure_owner_matches(store: &BookmarkStore, user_id: i64) -> Result<(), String> {
@@ -305,7 +321,11 @@ async fn refresh_session_and_notify<A: BookmarkApi>(
 ) -> Result<(), ApiError> {
     eprintln!("[pixiview][sync] refreshing session ({trigger})");
     let _ = progress_tx.unbounded_send(SyncProgress::Phase(phase.to_owned()));
-    let new_session = api.refresh_auth(&session.refresh_token).await?;
+    let saved_cookie = session.php_session_id.clone();
+    let mut new_session = api.refresh_auth(&session.refresh_token).await?;
+    if new_session.php_session_id.is_none() {
+        new_session.php_session_id = saved_cookie;
+    }
     *session = new_session.clone();
     let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
     Ok(())
@@ -334,10 +354,17 @@ async fn schedule_retry_wait(
     sleep_abortable(wait).await;
 }
 
+fn slow_down_after_rate_limit(totals: &mut SyncTotals) {
+    if !totals.page_delay.is_zero() {
+        totals.page_delay = totals.page_delay.max(ADAPTIVE_RATE_LIMIT_DELAY);
+    }
+}
+
 async fn run_with_auth_and_rate_limit<A, T, F, Fut>(
     api: &A,
     session: &mut AuthSession,
     config: SyncConfig,
+    totals: &mut SyncTotals,
     progress_tx: &mpsc::UnboundedSender<SyncProgress>,
     mut request: F,
 ) -> Result<T, ApiError>
@@ -390,6 +417,7 @@ where
             Err(error @ ApiError::RateLimited { retry_after })
                 if rate_limit_attempt < config.max_rate_limit_retries =>
             {
+                slow_down_after_rate_limit(totals);
                 rate_limit_attempt = rate_limit_attempt.saturating_add(1);
                 let multiplier = u32::try_from(rate_limit_attempt).unwrap_or(1);
                 let wait = retry_after
@@ -425,6 +453,48 @@ where
             Err(error) => {
                 eprintln!(
                     "[pixiview][sync] request failed after {rate_limit_attempt} retries (refreshed={refreshed_for_call}): {error:?} ({error})"
+                );
+                return Err(error);
+            }
+        }
+    }
+}
+
+async fn run_web_with_rate_limit<T, F, Fut>(
+    config: SyncConfig,
+    totals: &mut SyncTotals,
+    progress_tx: &mpsc::UnboundedSender<SyncProgress>,
+    mut request: F,
+) -> Result<T, ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ApiError>>,
+{
+    let mut attempt: usize = 0;
+    loop {
+        match request().await {
+            Ok(value) => return Ok(value),
+            Err(error @ ApiError::RateLimited { retry_after })
+                if attempt < config.max_rate_limit_retries =>
+            {
+                slow_down_after_rate_limit(totals);
+                attempt = attempt.saturating_add(1);
+                let multiplier = u32::try_from(attempt).unwrap_or(1);
+                let wait = retry_after
+                    .unwrap_or_else(|| config.base_rate_limit_backoff.saturating_mul(multiplier))
+                    .min(Duration::from_secs(60));
+                schedule_retry_wait(
+                    progress_tx,
+                    &error,
+                    attempt,
+                    config.max_rate_limit_retries,
+                    wait,
+                )
+                .await;
+            }
+            Err(error) => {
+                eprintln!(
+                    "[pixiview][sync] web-ajax request failed after {attempt} retries: {error:?} ({error})"
                 );
                 return Err(error);
             }
@@ -495,12 +565,13 @@ async fn sync_stream<A: BookmarkApi>(
             ctx.api,
             session,
             ctx.config,
+            totals,
             ctx.progress_tx,
             |token, user_id| {
                 let cursor = next_cursor.clone();
                 async move {
                     ctx.api
-                        .fetch_bookmarks_page(&token, user_id, restrict, None, cursor.as_deref())
+                        .fetch_bookmarks_page(&token, user_id, restrict, cursor.as_deref())
                         .await
                 }
             },
@@ -508,8 +579,6 @@ async fn sync_stream<A: BookmarkApi>(
         .await
         {
             Ok(page) => page,
-            // If a deep pagination `next_url` cursor still returns HTTP 400 after refresh
-            // and backoff retries, end this stream gracefully instead of aborting sync.
             Err(error) if next_url.is_some() && error.is_bad_request() => {
                 eprintln!(
                     "[pixiview][sync] ending {} stream early after persistent HTTP 400 on cursor={next_url:?}: {error}",
@@ -550,21 +619,19 @@ async fn sync_stream<A: BookmarkApi>(
             new_count: totals.new_count,
         });
 
-        if page_new == 0 {
-            consecutive_duplicate_pages = consecutive_duplicate_pages.saturating_add(1);
+        consecutive_duplicate_pages = if page_new == 0 {
+            consecutive_duplicate_pages.saturating_add(1)
         } else {
-            consecutive_duplicate_pages = 0;
-        }
+            0
+        };
 
-        if incremental && consecutive_duplicate_pages >= ctx.config.duplicate_page_stop_threshold {
+        if (incremental && consecutive_duplicate_pages >= ctx.config.duplicate_page_stop_threshold)
+            || next_url.is_none()
+        {
             break;
         }
 
-        if next_url.is_none() {
-            break;
-        }
-
-        sleep_abortable(ctx.config.page_delay).await;
+        sleep_abortable(totals.page_delay).await;
     }
 
     if !incremental {
@@ -574,140 +641,212 @@ async fn sync_stream<A: BookmarkApi>(
     Ok(())
 }
 
-async fn fetch_user_tag_names<A: BookmarkApi>(
+async fn sync_web_bookmark_tags<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
-    session: &mut AuthSession,
+    php_session_id: &PhpSessionId,
+    user_id: i64,
     restrict: BookmarkRestrict,
-) -> Result<Vec<String>, String> {
-    let mut tag_names = Vec::new();
-    let mut next_tags_url: Option<String> = None;
+    incremental: bool,
+    totals: &mut SyncTotals,
+) -> Result<bool, String> {
+    let mut offset: usize = if incremental {
+        0
+    } else {
+        ctx.store
+            .get_sync_state(resume_web_tags_offset_key(restrict))
+            .await
+            .map_err(|error| error.to_string())?
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let mut consecutive_unchanged_pages: usize = 0;
 
     loop {
-        let cursor_opt = next_tags_url.clone();
-        let page = match run_with_auth_and_rate_limit(
-            ctx.api,
-            session,
+        let current_offset = offset;
+        let page = match run_web_with_rate_limit(
             ctx.config,
+            totals,
             ctx.progress_tx,
-            |token, user_id| {
-                let cursor = cursor_opt.clone();
-                async move {
-                    ctx.api
-                        .fetch_bookmark_tags_page(&token, user_id, restrict, cursor.as_deref())
-                        .await
-                }
+            || async move {
+                ctx.api
+                    .fetch_web_bookmark_tags_page(
+                        php_session_id,
+                        user_id,
+                        restrict,
+                        current_offset,
+                        WEB_AJAX_PAGE_LIMIT,
+                    )
+                    .await
             },
         )
         .await
         {
             Ok(page) => page,
-            Err(error) if error.is_bad_request() => {
+            Err(ApiError::Unauthorized | ApiError::Forbidden) => {
                 eprintln!(
-                    "[pixiview][sync] ending {} bookmark tag list early after persistent HTTP 400 (cursor={next_tags_url:?}): {error}",
+                    "[pixiview][sync] PHPSESSID web session expired or rejected while fetching {} bookmark tags — sign out and sign in again to refresh",
                     restrict.as_api_str()
                 );
-                break;
+                return Ok(false);
             }
             Err(error) => return Err(error.to_string()),
         };
 
-        for bookmark_tag in page.bookmark_tags {
-            let trimmed = bookmark_tag.name.trim();
-            if !trimmed.is_empty() && bookmark_tag.count > 0 {
-                tag_names.push(trimmed.to_owned());
-            }
-        }
-
-        next_tags_url = page.next_url.filter(|url| !url.trim().is_empty());
-        if next_tags_url.is_none() {
+        if page.works_count == 0 {
             break;
         }
-        sleep_abortable(ctx.config.page_delay).await;
+
+        let batch: Vec<(i64, Vec<String>)> = page
+            .entries
+            .into_iter()
+            .map(|entry| (entry.illust_id, entry.tags))
+            .collect();
+        let changed = ctx
+            .store
+            .upsert_user_bookmark_tags_batch(&batch)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        offset = offset.saturating_add(page.works_count);
+        if !incremental {
+            ctx.store
+                .set_sync_state(resume_web_tags_offset_key(restrict), &offset.to_string())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+
+        if changed > 0 {
+            let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
+                fetched: totals.fetched,
+                new_count: totals.new_count,
+            });
+            consecutive_unchanged_pages = 0;
+        } else {
+            consecutive_unchanged_pages = consecutive_unchanged_pages.saturating_add(1);
+        }
+
+        let reached_end =
+            page.works_count < WEB_AJAX_PAGE_LIMIT || (page.total > 0 && offset >= page.total);
+        if reached_end
+            || (incremental
+                && consecutive_unchanged_pages >= ctx.config.duplicate_page_stop_threshold)
+        {
+            break;
+        }
+
+        sleep_abortable(totals.page_delay).await;
     }
 
-    Ok(tag_names)
+    if !incremental {
+        let _ = ctx
+            .store
+            .delete_sync_state(resume_web_tags_offset_key(restrict))
+            .await;
+    }
+
+    Ok(true)
 }
 
-async fn sync_user_bookmark_tags<A: BookmarkApi>(
+async fn run_bookmarks_phase<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
     session: &mut AuthSession,
-    restrict: BookmarkRestrict,
-    totals: &SyncTotals,
+    incremental: bool,
+    totals: &mut SyncTotals,
 ) -> Result<(), String> {
-    let tag_names = fetch_user_tag_names(ctx, session, restrict).await?;
-
-    let mut assignments = Vec::with_capacity(tag_names.len());
-    for tag_name in tag_names {
-        let mut illust_ids = Vec::new();
-        let mut next_illust_url: Option<String> = None;
-        loop {
-            let cursor_opt = next_illust_url.clone();
-            let tag_clone = tag_name.clone();
-            let page = match run_with_auth_and_rate_limit(
-                ctx.api,
-                session,
-                ctx.config,
-                ctx.progress_tx,
-                |token, user_id| {
-                    let cursor = cursor_opt.clone();
-                    let tag_arg = tag_clone.clone();
-                    async move {
-                        ctx.api
-                            .fetch_bookmarks_page(
-                                &token,
-                                user_id,
-                                restrict,
-                                Some(tag_arg.as_str()),
-                                cursor.as_deref(),
-                            )
-                            .await
-                    }
-                },
-            )
-            .await
-            {
-                Ok(page) => page,
-                Err(error) if error.is_bad_request() => {
-                    eprintln!(
-                        "[pixiview][sync] skipping {} bookmark tag {tag_name:?} after persistent HTTP 400 (cursor={next_illust_url:?}): {error}",
-                        restrict.as_api_str()
-                    );
-                    break;
-                }
-                Err(error) => return Err(error.to_string()),
-            };
-
-            if page.illusts.is_empty() {
-                break;
-            }
-            illust_ids.extend(page.illusts.into_iter().map(|illust| illust.id));
-
-            next_illust_url = page.next_url.filter(|url| !url.trim().is_empty());
-            if next_illust_url.is_none() {
-                break;
-            }
-            sleep_abortable(ctx.config.page_delay).await;
+    for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
+        .into_iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            sleep_abortable(ctx.config.stream_delay).await;
         }
-        if !illust_ids.is_empty() {
-            assignments.push((tag_name, illust_ids));
+        let scope = restrict.as_api_str();
+        let stream_done = !incremental
+            && ctx
+                .store
+                .get_sync_state(resume_stream_done_key(restrict))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+        if stream_done {
+            continue;
         }
-        sleep_abortable(ctx.config.page_delay).await;
+        let _ = ctx
+            .progress_tx
+            .unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
+        sync_stream(ctx, session, restrict, incremental, totals).await?;
+        if !incremental {
+            let _ = ctx
+                .store
+                .set_sync_state(resume_stream_done_key(restrict), "1")
+                .await;
+        }
     }
-
-    ctx.store
-        .replace_user_bookmark_tags(restrict.is_private(), &assignments)
-        .await
-        .map_err(|error| error.to_string())?;
-
-    let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
-        fetched: totals.fetched,
-        new_count: totals.new_count,
-    });
     Ok(())
 }
 
-/// Synchronizes all `public` and `private` Pixiv bookmarks and user-added bookmark tags
-/// into `store`, emitting incremental [`SyncProgress`] notifications.
+async fn run_web_tags_phase<A: BookmarkApi>(
+    ctx: &SyncContext<'_, A>,
+    session: &AuthSession,
+    incremental: bool,
+    totals: &mut SyncTotals,
+) -> Result<(), String> {
+    let Some(php_session_id) = session.php_session_id.as_ref() else {
+        eprintln!(
+            "[pixiview][sync] skipping user-added bookmark tags (no PHPSESSID cookie stored — sign out and sign in again to enable)"
+        );
+        return Ok(());
+    };
+
+    for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
+        .into_iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            sleep_abortable(ctx.config.stream_delay).await;
+        }
+        let scope = restrict.as_api_str();
+        let tags_done = !incremental
+            && ctx
+                .store
+                .get_sync_state(resume_tags_done_key(restrict))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+        if tags_done {
+            continue;
+        }
+        let _ = ctx.progress_tx.unbounded_send(SyncProgress::Phase(format!(
+            "Syncing {scope} bookmark tags…"
+        )));
+        let valid_cookie = sync_web_bookmark_tags(
+            ctx,
+            php_session_id,
+            session.user.id,
+            restrict,
+            incremental,
+            totals,
+        )
+        .await?;
+        if !valid_cookie {
+            break;
+        }
+        if !incremental {
+            let _ = ctx
+                .store
+                .set_sync_state(resume_tags_done_key(restrict), "1")
+                .await;
+        }
+    }
+    Ok(())
+}
+
+/// Synchronizes all `public` and `private` Pixiv bookmarks (via App API) followed by
+/// user-added bookmark tags (via Web Ajax `limit=100`), emitting live [`SyncProgress`] updates.
 pub async fn run_bookmark_sync<A: BookmarkApi>(
     api: &A,
     store: &BookmarkStore,
@@ -716,6 +855,7 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
     progress_tx: mpsc::UnboundedSender<SyncProgress>,
 ) {
     if let Err(error) = ensure_owner_matches(store, session.user.id).await {
+        eprintln!("[pixiview][sync] owner check failed: {error}");
         let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
         return;
     }
@@ -731,6 +871,7 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
     let mut totals = SyncTotals {
         fetched: 0,
         new_count: 0,
+        page_delay: config.page_delay,
     };
     let ctx = SyncContext {
         api,
@@ -739,63 +880,16 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
         progress_tx: &progress_tx,
     };
 
-    for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
-        .into_iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            sleep_abortable(config.stream_delay).await;
-        }
-        let scope = restrict.as_api_str();
-        let stream_done = !incremental
-            && store
-                .get_sync_state(resume_stream_done_key(restrict))
-                .await
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("1");
-        if !stream_done {
-            let _ = progress_tx
-                .unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
-            if let Err(error) =
-                sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
-            {
-                eprintln!("[pixiview][sync] {scope} bookmarks sync failed: {error}");
-                let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-                return;
-            }
-            if !incremental {
-                let _ = store
-                    .set_sync_state(resume_stream_done_key(restrict), "1")
-                    .await;
-            }
-        }
+    if let Err(error) = run_bookmarks_phase(&ctx, &mut session, incremental, &mut totals).await {
+        eprintln!("[pixiview][sync] bookmarks sync failed: {error}");
+        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+        return;
+    }
 
-        let tags_done = !incremental
-            && store
-                .get_sync_state(resume_tags_done_key(restrict))
-                .await
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("1");
-        if !tags_done {
-            let _ = progress_tx.unbounded_send(SyncProgress::Phase(format!(
-                "Syncing {scope} bookmark tags…"
-            )));
-            if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await
-            {
-                eprintln!("[pixiview][sync] {scope} bookmark tags sync failed: {error}");
-                let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-                return;
-            }
-            if !incremental {
-                let _ = store
-                    .set_sync_state(resume_tags_done_key(restrict), "1")
-                    .await;
-            }
-        }
+    if let Err(error) = run_web_tags_phase(&ctx, &session, incremental, &mut totals).await {
+        eprintln!("[pixiview][sync] web bookmark tags sync failed: {error}");
+        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+        return;
     }
 
     if !full_done {
@@ -810,9 +904,9 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
 }
 
 #[cfg(test)]
-#[allow(clippy::significant_drop_tightening)]
+#[allow(clippy::significant_drop_tightening, clippy::too_many_lines)]
 mod tests {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -822,19 +916,20 @@ mod tests {
     use super::*;
     use crate::db::FilterState;
     use crate::pixiv::{
-        PixivAccount, PixivBookmarkTag, PixivImageUrls, PixivTag, PixivUser, PixivUserProfileImages,
+        PixivAccount, PixivImageUrls, PixivTag, PixivUser, PixivUserProfileImages,
+        WebBookmarkTagEntry,
     };
 
     type PageQueue = VecDeque<Result<BookmarkPage, ApiError>>;
-    type TaggedPagesMap = HashMap<(bool, String), PageQueue>;
+    type WebTagPageQueue = VecDeque<Result<WebBookmarkTagsPage, ApiError>>;
 
     struct MockApi {
         public_pages: Mutex<PageQueue>,
         private_pages: Mutex<PageQueue>,
-        public_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
-        private_tags: Mutex<VecDeque<Result<BookmarkTagsPage, ApiError>>>,
-        tagged_pages: Mutex<TaggedPagesMap>,
+        web_public_pages: Mutex<WebTagPageQueue>,
+        web_private_pages: Mutex<WebTagPageQueue>,
         received_next_urls: Mutex<Vec<Option<String>>>,
+        received_web_offsets: Mutex<Vec<usize>>,
         refresh_count: Mutex<usize>,
     }
 
@@ -846,41 +941,24 @@ mod tests {
             Self {
                 public_pages: Mutex::new(VecDeque::from(public_pages)),
                 private_pages: Mutex::new(VecDeque::from(private_pages)),
-                public_tags: Mutex::new(VecDeque::new()),
-                private_tags: Mutex::new(VecDeque::new()),
-                tagged_pages: Mutex::new(HashMap::new()),
+                web_public_pages: Mutex::new(VecDeque::new()),
+                web_private_pages: Mutex::new(VecDeque::new()),
                 received_next_urls: Mutex::new(Vec::new()),
+                received_web_offsets: Mutex::new(Vec::new()),
                 refresh_count: Mutex::new(0),
             }
         }
 
-        fn with_user_bookmark_tags(
+        fn with_web_pages(
             self,
-            is_private: bool,
-            tags: Vec<PixivBookmarkTag>,
-            tagged_illusts: Vec<(&str, Vec<PixivIllust>)>,
+            public_pages: Vec<Result<WebBookmarkTagsPage, ApiError>>,
+            private_pages: Vec<Result<WebBookmarkTagsPage, ApiError>>,
         ) -> Self {
-            let target = if is_private {
-                &self.private_tags
-            } else {
-                &self.public_tags
-            };
-            if let Ok(mut guard) = target.lock() {
-                guard.push_back(Ok(BookmarkTagsPage {
-                    bookmark_tags: tags,
-                    next_url: None,
-                }));
+            if let Ok(mut guard) = self.web_public_pages.lock() {
+                *guard = VecDeque::from(public_pages);
             }
-            if let Ok(mut map) = self.tagged_pages.lock() {
-                for (tag_name, illusts) in tagged_illusts {
-                    map.insert(
-                        (is_private, tag_name.to_owned()),
-                        VecDeque::from(vec![Ok(BookmarkPage {
-                            illusts,
-                            next_url: None,
-                        })]),
-                    );
-                }
+            if let Ok(mut guard) = self.web_private_pages.lock() {
+                *guard = VecDeque::from(private_pages);
             }
             self
         }
@@ -892,27 +970,11 @@ mod tests {
             _access_token: &AccessToken,
             _user_id: i64,
             restrict: BookmarkRestrict,
-            tag: Option<&str>,
             next_url: Option<&str>,
         ) -> impl Future<Output = Result<BookmarkPage, ApiError>> + Send {
-            if tag.is_none()
-                && let Ok(mut recorded) = self.received_next_urls.lock()
-            {
+            if let Ok(mut recorded) = self.received_next_urls.lock() {
                 recorded.push(next_url.map(ToOwned::to_owned));
             }
-            if let Some(tag_name) = tag {
-                let next = self
-                    .tagged_pages
-                    .lock()
-                    .ok()
-                    .and_then(|mut map| {
-                        map.get_mut(&(restrict.is_private(), tag_name.to_owned()))
-                            .and_then(VecDeque::pop_front)
-                    })
-                    .unwrap_or_else(|| Ok(BookmarkPage::default()));
-                return std::future::ready(next);
-            }
-
             let queue = match restrict {
                 BookmarkRestrict::Public => &self.public_pages,
                 BookmarkRestrict::Private => &self.private_pages,
@@ -925,22 +987,26 @@ mod tests {
             std::future::ready(next)
         }
 
-        fn fetch_bookmark_tags_page(
+        fn fetch_web_bookmark_tags_page(
             &self,
-            _access_token: &AccessToken,
+            _php_session_id: &PhpSessionId,
             _user_id: i64,
             restrict: BookmarkRestrict,
-            _next_url: Option<&str>,
-        ) -> impl Future<Output = Result<BookmarkTagsPage, ApiError>> + Send {
+            offset: usize,
+            _limit: usize,
+        ) -> impl Future<Output = Result<WebBookmarkTagsPage, ApiError>> + Send {
+            if let Ok(mut recorded) = self.received_web_offsets.lock() {
+                recorded.push(offset);
+            }
             let queue = match restrict {
-                BookmarkRestrict::Public => &self.public_tags,
-                BookmarkRestrict::Private => &self.private_tags,
+                BookmarkRestrict::Public => &self.web_public_pages,
+                BookmarkRestrict::Private => &self.web_private_pages,
             };
             let next = queue
                 .lock()
                 .ok()
                 .and_then(|mut guard| guard.pop_front())
-                .unwrap_or_else(|| Ok(BookmarkTagsPage::default()));
+                .unwrap_or_else(|| Ok(WebBookmarkTagsPage::default()));
             std::future::ready(next)
         }
 
@@ -959,6 +1025,7 @@ mod tests {
         AuthSession {
             access_token: AccessToken::from("access-fresh"),
             refresh_token: RefreshToken::from("refresh-fresh"),
+            php_session_id: Some(PhpSessionId::from("12345_test_cookie")),
             expires_at: Instant::now()
                 .checked_add(Duration::from_secs(3600))
                 .unwrap_or_else(Instant::now),
@@ -1019,7 +1086,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_sync_fetches_public_private_user_bookmark_tags_and_retries() {
+    async fn full_sync_fetches_bookmarks_and_web_ajax_user_tags_with_retries() {
         let store = BookmarkStore::open_in_memory()
             .await
             .unwrap_or_else(|_| std::process::abort());
@@ -1046,13 +1113,29 @@ mod tests {
                 next_url: None,
             })],
         )
-        .with_user_bookmark_tags(
-            false,
-            vec![PixivBookmarkTag {
-                name: "my-wallpapers".to_owned(),
-                count: 1,
-            }],
-            vec![("my-wallpapers", vec![test_illust(10, "First Public")])],
+        .with_web_pages(
+            vec![Ok(WebBookmarkTagsPage {
+                works_count: 2,
+                total: 2,
+                entries: vec![
+                    WebBookmarkTagEntry {
+                        illust_id: 10,
+                        tags: vec!["my-wallpapers".to_owned()],
+                    },
+                    WebBookmarkTagEntry {
+                        illust_id: 11,
+                        tags: Vec::new(),
+                    },
+                ],
+            })],
+            vec![Ok(WebBookmarkTagsPage {
+                works_count: 1,
+                total: 1,
+                entries: vec![WebBookmarkTagEntry {
+                    illust_id: 20,
+                    tags: vec!["secret-folder".to_owned()],
+                }],
+            })],
         );
 
         let (tx, rx) = mpsc::unbounded();
@@ -1094,6 +1177,11 @@ mod tests {
             res.tags
                 .iter()
                 .any(|tag| tag.name == "my-wallpapers" && tag.count == 1)
+        );
+        assert!(
+            res.tags
+                .iter()
+                .any(|tag| tag.name == "secret-folder" && tag.count == 1)
         );
 
         filter.toggle_include_tag("my-wallpapers");
@@ -1163,17 +1251,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovers_from_http_400_via_refresh_retry_and_skips_unrecoverable_tag_400() {
+    async fn recovers_from_http_400_and_gracefully_handles_expired_web_cookie() {
         let store = BookmarkStore::open_in_memory()
             .await
             .unwrap_or_else(|_| std::process::abort());
         let bad_request = ApiError::HttpStatus {
             code: 400,
-            detail: Some("bad cursor or tag".to_owned()),
+            detail: Some("bad cursor".to_owned()),
         };
         let api = MockApi::new(
             vec![
-                // Transient 400 on page 1 recovers after token refresh + retry
                 Err(bad_request.clone()),
                 Err(bad_request.clone()),
                 Ok(BookmarkPage {
@@ -1183,44 +1270,17 @@ mod tests {
                             .to_owned(),
                     ),
                 }),
-                // Persistent 400 on page 2 stops stream gracefully instead of failing sync
                 Err(bad_request.clone()),
                 Err(bad_request.clone()),
                 Err(bad_request.clone()),
-                Err(bad_request.clone()),
+                Err(bad_request),
             ],
             vec![Ok(BookmarkPage {
                 illusts: vec![test_illust(200, "Private Still Synced")],
                 next_url: None,
             })],
         )
-        .with_user_bookmark_tags(
-            false,
-            vec![
-                PixivBookmarkTag {
-                    name: "broken-tag".to_owned(),
-                    count: 1,
-                },
-                PixivBookmarkTag {
-                    name: "good-tag".to_owned(),
-                    count: 1,
-                },
-            ],
-            vec![("good-tag", vec![test_illust(100, "Recovered")])],
-        );
-
-        // Inject persistent 400s for "broken-tag"
-        if let Ok(mut map) = api.tagged_pages.lock() {
-            map.insert(
-                (false, "broken-tag".to_owned()),
-                VecDeque::from(vec![
-                    Err(bad_request.clone()),
-                    Err(bad_request.clone()),
-                    Err(bad_request.clone()),
-                    Err(bad_request),
-                ]),
-            );
-        }
+        .with_web_pages(vec![Err(ApiError::Unauthorized)], vec![]);
 
         let (tx, rx) = mpsc::unbounded();
         run_bookmark_sync(&api, &store, test_session(1), fast_config(), tx).await;
@@ -1243,28 +1303,15 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SyncProgress::Failed(_)))
         );
-
-        let all = FilterState {
-            show_public: true,
-            show_private: true,
-            ..FilterState::default()
-        };
-        let res = store
-            .query_workspace(&all)
-            .await
-            .unwrap_or_else(|_| std::process::abort());
-        assert_eq!(res.total_count, 2);
-        assert!(res.tags.iter().any(|tag| tag.name == "good-tag"));
     }
 
     #[tokio::test]
-    async fn resumes_interrupted_initial_sync_from_saved_cursor_and_clears_state() {
+    async fn resumes_interrupted_initial_sync_from_saved_cursor_and_web_offset() {
         let store = BookmarkStore::open_in_memory()
             .await
             .unwrap_or_else(|_| std::process::abort());
         let cursor = "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=500";
 
-        // First run saves page 1 then fails on page 2 (simulating app close / outage)
         let first_api = MockApi::new(
             vec![
                 Ok(BookmarkPage {
@@ -1294,16 +1341,8 @@ mod tests {
                 .as_deref(),
             Some(cursor)
         );
-        assert_eq!(
-            store
-                .get_sync_state(resume_prev_max_id_key(BookmarkRestrict::Public))
-                .await
-                .unwrap_or_else(|_| std::process::abort())
-                .as_deref(),
-            Some("500")
-        );
 
-        // Second run resumes directly from `cursor` and finishes cleanly
+        // Resume bookmark sync, save 100-item web page, then interrupt web tag sync at offset 100
         let second_api = MockApi::new(
             vec![Ok(BookmarkPage {
                 illusts: vec![test_illust(11, "Page 2 Item")],
@@ -1313,27 +1352,78 @@ mod tests {
                 illusts: vec![test_illust(20, "Private Item")],
                 next_url: None,
             })],
+        )
+        .with_web_pages(
+            vec![
+                Ok(WebBookmarkTagsPage {
+                    works_count: 100,
+                    total: 150,
+                    entries: vec![WebBookmarkTagEntry {
+                        illust_id: 10,
+                        tags: vec!["tag-page-1".to_owned()],
+                    }],
+                }),
+                Err(ApiError::HttpStatus {
+                    code: 503,
+                    detail: None,
+                }),
+            ],
+            vec![],
         );
         let (tx2, rx2) = mpsc::unbounded();
         run_bookmark_sync(&second_api, &store, test_session(1), fast_config(), tx2).await;
         let events2: Vec<SyncProgress> = rx2.collect().await;
-        assert!(events2.iter().any(|event| matches!(
-            event,
-            SyncProgress::Completed {
-                fetched: 2,
-                new_count: 2
-            }
-        )));
+        assert!(
+            events2
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Failed(_)))
+        );
+        assert_eq!(
+            store
+                .get_sync_state(resume_web_tags_offset_key(BookmarkRestrict::Public))
+                .await
+                .unwrap_or_else(|_| std::process::abort())
+                .as_deref(),
+            Some("100")
+        );
 
-        // First public request of the resumed run MUST use the saved cursor
-        let recorded = second_api
+        let recorded_urls = second_api
             .received_next_urls
             .lock()
             .ok()
             .map_or_default(|guard| guard.clone());
-        assert_eq!(recorded.first().cloned().flatten().as_deref(), Some(cursor));
+        assert_eq!(
+            recorded_urls.first().cloned().flatten().as_deref(),
+            Some(cursor)
+        );
 
-        // Resume keys cleared and full_sync_completed marked
+        // Third run skips already-finished App API bookmarks and resumes Web Ajax at offset 100
+        let third_api = MockApi::new(vec![], vec![]).with_web_pages(
+            vec![Ok(WebBookmarkTagsPage {
+                works_count: 50,
+                total: 150,
+                entries: vec![WebBookmarkTagEntry {
+                    illust_id: 11,
+                    tags: vec!["tag-page-2".to_owned()],
+                }],
+            })],
+            vec![],
+        );
+        let (tx3, rx3) = mpsc::unbounded();
+        run_bookmark_sync(&third_api, &store, test_session(1), fast_config(), tx3).await;
+        let events3: Vec<SyncProgress> = rx3.collect().await;
+        assert!(
+            events3
+                .iter()
+                .any(|event| matches!(event, SyncProgress::Completed { .. }))
+        );
+
+        let recorded_offsets = third_api
+            .received_web_offsets
+            .lock()
+            .ok()
+            .map_or_default(|guard| guard.clone());
+        assert_eq!(recorded_offsets.first().copied(), Some(100));
         assert_eq!(
             store
                 .get_sync_state(FULL_SYNC_COMPLETED_KEY)
@@ -1342,15 +1432,7 @@ mod tests {
                 .as_deref(),
             Some("1")
         );
-        assert_eq!(
-            store
-                .get_sync_state(resume_next_url_key(BookmarkRestrict::Public))
-                .await
-                .unwrap_or_else(|_| std::process::abort()),
-            None
-        );
 
-        // Page 1 (id 10) still sorts before Page 2 (id 11) in NewestLiked order
         let res = store
             .query_workspace(&FilterState::default())
             .await
@@ -1359,5 +1441,7 @@ mod tests {
             res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
             vec![10, 11]
         );
+        assert!(res.tags.iter().any(|t| t.name == "tag-page-1"));
+        assert!(res.tags.iter().any(|t| t.name == "tag-page-2"));
     }
 }

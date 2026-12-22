@@ -39,6 +39,7 @@ macro_rules! redacted_token {
 
 redacted_token!(AccessToken);
 redacted_token!(RefreshToken);
+redacted_token!(PhpSessionId);
 
 /// Authenticated Pixiv user summary returned by OAuth token responses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,11 +50,13 @@ pub struct PixivAccount {
     pub avatar_url: Option<String>,
 }
 
-/// Active OAuth session holding short-lived access token and long-lived refresh token.
+/// Active OAuth + optional web session holding short-lived access token, long-lived refresh token,
+/// and `PHPSESSID` web cookie used for bulk `bookmarkTags` sync.
 #[derive(Clone, Debug)]
 pub struct AuthSession {
     pub access_token: AccessToken,
     pub refresh_token: RefreshToken,
+    pub php_session_id: Option<PhpSessionId>,
     pub expires_at: Instant,
     pub user: PixivAccount,
 }
@@ -181,20 +184,18 @@ pub struct BookmarkPage {
     pub next_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct PixivBookmarkTag {
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub name: String,
-    #[serde(default)]
-    pub count: i64,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebBookmarkTagEntry {
+    pub illust_id: i64,
+    pub tags: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct BookmarkTagsPage {
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub bookmark_tags: Vec<PixivBookmarkTag>,
-    #[serde(default)]
-    pub next_url: Option<String>,
+/// Single page from `www.pixiv.net/ajax/user/{id}/illusts/bookmarks` (`limit=100`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebBookmarkTagsPage {
+    pub works_count: usize,
+    pub total: usize,
+    pub entries: Vec<WebBookmarkTagEntry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,16 +304,19 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessToken, BookmarkPage, BookmarkTagsPage, RefreshToken};
+    use super::{AccessToken, BookmarkPage, PhpSessionId, RefreshToken};
 
     #[test]
     fn tokens_redact_debug_output() {
         let access = AccessToken::from("super-secret-access");
         let refresh = RefreshToken::from("super-secret-refresh");
+        let phpsessid = PhpSessionId::from("super-secret-cookie");
         assert_eq!(format!("{access:?}"), "AccessToken([REDACTED])");
         assert_eq!(format!("{refresh:?}"), "RefreshToken([REDACTED])");
+        assert_eq!(format!("{phpsessid:?}"), "PhpSessionId([REDACTED])");
         assert!(!format!("{access:?}").contains("super-secret"));
         assert!(!format!("{refresh:?}").contains("super-secret"));
+        assert!(!format!("{phpsessid:?}").contains("super-secret"));
     }
 
     #[test]
@@ -364,30 +368,6 @@ mod tests {
         assert_eq!(page.illusts.len(), 1);
         assert_eq!(page.illusts.first().map(|i| i.id), Some(123_456));
         assert_eq!(page.illusts.first().map(|i| i.tags.len()), Some(2));
-        assert!(page.next_url.is_some());
-    }
-
-    #[test]
-    fn deserializes_pixiv_bookmark_tags_page_payload() {
-        let raw = r#"{
-            "bookmark_tags": [
-                { "name": "wallpaper", "count": 14 },
-                { "name": "fav-2026", "count": 3 }
-            ],
-            "next_url": "https://app-api.pixiv.net/v1/user/bookmark-tags/illust?user_id=1&restrict=public&offset=30"
-        }"#;
-        let page: Result<BookmarkTagsPage, _> = serde_json::from_str(raw);
-        assert!(page.is_ok());
-        let Ok(page) = page else {
-            return;
-        };
-        assert_eq!(page.bookmark_tags.len(), 2);
-        assert_eq!(
-            page.bookmark_tags
-                .first()
-                .map(|t| (t.name.as_str(), t.count)),
-            Some(("wallpaper", 14))
-        );
         assert!(page.next_url.is_some());
     }
 }

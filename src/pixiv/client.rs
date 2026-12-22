@@ -1,5 +1,6 @@
-//! Async Pixiv OAuth and App API client backed by `reqwest` and a shared Tokio
+//! Async Pixiv OAuth, App API, and Web Ajax client backed by `reqwest` and a shared Tokio
 //! runtime with abort-on-drop cancellation from GPUI tasks.
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -7,28 +8,29 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{
-    ACCEPT_LANGUAGE, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT,
+    ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, COOKIE, HeaderMap, HeaderValue, REFERER, RETRY_AFTER,
+    USER_AGENT,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use url::{Host, Url};
 
 use super::types::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, BookmarkTagsPage,
-    PixivAccount, RefreshToken, TransportErrorKind, deserialize_i64_or_string,
-    deserialize_null_default,
+    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivAccount,
+    RefreshToken, TransportErrorKind, WebBookmarkTagEntry, WebBookmarkTagsPage,
+    deserialize_i64_or_string, deserialize_null_default,
 };
 
 const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
 const API_HOST: &str = "app-api.pixiv.net";
 const BOOKMARKS_PATH: &str = "/v1/user/bookmarks/illust";
 const BOOKMARKS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmarks/illust";
-const BOOKMARK_TAGS_PATH: &str = "/v1/user/bookmark-tags/illust";
-const BOOKMARK_TAGS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmark-tags/illust";
 const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
 // Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
 const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
 const PIXIV_CLIENT_SECRET: &str = "lsACyCD94FhDUtGTXi3QzcFE2uU1hqtDaKeqrdwj";
 const PIXIV_USER_AGENT: &str = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)";
+const PIXIV_WEB_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -101,7 +103,12 @@ pub async fn sleep_abortable(duration: Duration) {
     }
 }
 
-fn validate_api_next_url(raw: &str, expected_path: &str) -> Result<Url, ApiError> {
+/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
+/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
     let url = Url::parse(raw).map_err(|_| ApiError::ProtocolViolation("invalid next_url"))?;
     let valid_host =
         matches!(url.host(), Some(Host::Domain(host)) if host.eq_ignore_ascii_case(API_HOST));
@@ -110,29 +117,11 @@ fn validate_api_next_url(raw: &str, expected_path: &str) -> Result<Url, ApiError
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
-        || url.path() != expected_path
+        || url.path() != BOOKMARKS_PATH
     {
         return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
     }
     Ok(url)
-}
-
-/// Validates that a `next_url` returned by Pixiv's bookmark API points strictly to
-/// `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
-///
-/// # Errors
-/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
-pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
-    validate_api_next_url(raw, BOOKMARKS_PATH)
-}
-
-/// Validates that a `next_url` returned by Pixiv's user bookmark tags API points strictly to
-/// `https://app-api.pixiv.net/v1/user/bookmark-tags/illust`.
-///
-/// # Errors
-/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
-pub fn validate_bookmark_tags_next_url(raw: &str) -> Result<Url, ApiError> {
-    validate_api_next_url(raw, BOOKMARK_TAGS_PATH)
 }
 
 fn body_snippet(body: &str) -> String {
@@ -270,6 +259,7 @@ fn parse_auth_session(body: &str) -> Result<AuthSession, ApiError> {
     Ok(AuthSession {
         access_token: AccessToken::from(access.to_owned()),
         refresh_token: RefreshToken::from(refresh.to_owned()),
+        php_session_id: None,
         expires_at,
         user: PixivAccount {
             id: parsed.user.id,
@@ -280,14 +270,135 @@ fn parse_auth_session(body: &str) -> Result<AuthSession, ApiError> {
     })
 }
 
-/// Async Pixiv HTTP client for OAuth and App API operations.
+fn deserialize_string_or_int<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Int(i64),
+        Str(String),
+    }
+
+    match Raw::deserialize(deserializer)? {
+        Raw::Int(value) => Ok(value.to_string()),
+        Raw::Str(text) => Ok(text),
+    }
+}
+
+/// Pixiv's PHP Web Ajax backend serializes an empty `bookmarkTags` map as `[]` instead of `{}`.
+fn deserialize_bookmark_tags_map<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawMap {
+        Map(HashMap<String, Vec<String>>),
+        EmptyList(#[allow(dead_code)] Vec<serde::de::IgnoredAny>),
+    }
+
+    match Option::<RawMap>::deserialize(deserializer)? {
+        Some(RawMap::Map(map)) => Ok(map),
+        Some(RawMap::EmptyList(_)) | None => Ok(HashMap::new()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WebAjaxEnvelope {
+    #[serde(default)]
+    error: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    message: String,
+    body: Option<WebAjaxBookmarksBody>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WebAjaxBookmarksBody {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    works: Vec<WebAjaxWork>,
+    #[serde(default)]
+    total: usize,
+    #[serde(
+        rename = "bookmarkTags",
+        default,
+        deserialize_with = "deserialize_bookmark_tags_map"
+    )]
+    bookmark_tags: HashMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebAjaxWork {
+    #[serde(deserialize_with = "deserialize_i64_or_string")]
+    id: i64,
+    #[serde(rename = "bookmarkData", default)]
+    bookmark_data: Option<WebAjaxBookmarkData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebAjaxBookmarkData {
+    #[serde(deserialize_with = "deserialize_string_or_int")]
+    id: String,
+}
+
+fn parse_web_bookmark_tags_page(body: &str) -> Result<WebBookmarkTagsPage, ApiError> {
+    let envelope: WebAjaxEnvelope = serde_json::from_str(body).map_err(|error| {
+        eprintln!(
+            "[pixiview][web-ajax] JSON decode error: {error} body={}",
+            body_snippet(body)
+        );
+        ApiError::Decode
+    })?;
+
+    if envelope.error {
+        let msg = envelope.message.trim().to_owned();
+        if contains_ascii_ci(&msg, "login") || contains_ascii_ci(&msg, "auth") {
+            return Err(ApiError::Unauthorized);
+        }
+        return Err(ApiError::HttpStatus {
+            code: 400,
+            detail: (!msg.is_empty()).then_some(msg),
+        });
+    }
+
+    let payload = envelope.body.unwrap_or_default();
+    let works_count = payload.works.len();
+    let mut entries = Vec::with_capacity(works_count);
+    for work in payload.works {
+        let tags = work
+            .bookmark_data
+            .and_then(|data| payload.bookmark_tags.get(&data.id))
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        entries.push(WebBookmarkTagEntry {
+            illust_id: work.id,
+            tags,
+        });
+    }
+
+    Ok(WebBookmarkTagsPage {
+        works_count,
+        total: payload.total,
+        entries,
+    })
+}
+
+/// Async Pixiv HTTP client for OAuth, App API, and Web Ajax operations.
 #[derive(Clone)]
 pub struct PixivClient {
     http: reqwest::Client,
+    web_http: reqwest::Client,
 }
 
 impl PixivClient {
-    /// Initializes the underlying `reqwest` client.
+    /// Initializes the underlying `reqwest` clients.
     ///
     /// # Errors
     /// Returns [`ApiError::Network`] if TLS or client initialization fails.
@@ -306,7 +417,20 @@ impl PixivClient {
             .build()
             .map_err(|error| ApiError::from_reqwest(&error))?;
 
-        Ok(Self { http })
+        let mut web_headers = HeaderMap::new();
+        web_headers.insert(USER_AGENT, HeaderValue::from_static(PIXIV_WEB_USER_AGENT));
+        web_headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        web_headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
+
+        let web_http = reqwest::Client::builder()
+            .default_headers(web_headers)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| ApiError::from_reqwest(&error))?;
+
+        Ok(Self { http, web_http })
     }
 
     async fn post_oauth_form(
@@ -392,18 +516,38 @@ impl PixivClient {
         self.post_oauth_form(params).await
     }
 
-    async fn get_authenticated_json<T: serde::de::DeserializeOwned>(
+    /// Fetches a single page of bookmarked illustrations for `user_id` and `restrict`,
+    /// or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn bookmarks_page(
         &self,
         access_token: &AccessToken,
-        url: Url,
-    ) -> Result<T, ApiError> {
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_bookmarks_next_url(raw)?
+        } else {
+            Url::parse_with_params(
+                BOOKMARKS_URL,
+                [
+                    ("user_id", user_id.to_string()),
+                    ("restrict", restrict.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
+        };
+
         let auth_header = HeaderValue::from_str(&format!("Bearer {}", access_token.as_str()))
             .map_err(|_| ApiError::ProtocolViolation("invalid bearer token header"))?;
         let runtime = shared_tokio_runtime()?;
         let client = self.http.clone();
-
         let url_display = url.to_string();
         let url_for_err = url_display.clone();
+
         let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
             let response = client
                 .get(url)
@@ -443,69 +587,89 @@ impl PixivClient {
         })
     }
 
-    /// Fetches a single page of bookmarked illustrations for `user_id`, `restrict`, and optional
-    /// user bookmark `tag`, or follows a validated Pixiv `next_url` pagination cursor.
+    /// Fetches up to `limit` (100) bookmarked illustrations and their inline user-added
+    /// `bookmarkTags` from Pixiv's Web Ajax endpoint using the `PHPSESSID` web cookie.
     ///
     /// # Errors
-    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
-    pub async fn bookmarks_page(
+    /// Returns [`ApiError`] on transport failure, expired cookie (`Unauthorized`), rate limit,
+    /// HTTP status error, or JSON decode failure.
+    pub async fn web_bookmark_tags_page(
         &self,
-        access_token: &AccessToken,
+        php_session_id: &PhpSessionId,
         user_id: i64,
         restrict: BookmarkRestrict,
-        tag: Option<&str>,
-        next_url: Option<&str>,
-    ) -> Result<BookmarkPage, ApiError> {
-        let url = if let Some(raw) = next_url {
-            validate_bookmarks_next_url(raw)?
-        } else {
-            let mut params = vec![
-                ("user_id", user_id.to_string()),
-                ("restrict", restrict.as_api_str().to_owned()),
-            ];
-            if let Some(tag_name) = tag {
-                params.push(("tag", tag_name.to_owned()));
-            }
-            Url::parse_with_params(BOOKMARKS_URL, params)
-                .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
+        offset: usize,
+        limit: usize,
+    ) -> Result<WebBookmarkTagsPage, ApiError> {
+        let rest = match restrict {
+            BookmarkRestrict::Public => "show",
+            BookmarkRestrict::Private => "hide",
         };
+        let base = format!("https://www.pixiv.net/ajax/user/{user_id}/illusts/bookmarks");
+        let url = Url::parse_with_params(
+            &base,
+            [
+                ("tag", String::new()),
+                ("offset", offset.to_string()),
+                ("limit", limit.to_string()),
+                ("rest", rest.to_owned()),
+                ("lang", "en".to_owned()),
+            ],
+        )
+        .map_err(|_| ApiError::ProtocolViolation("failed to build web bookmarks URL"))?;
 
-        self.get_authenticated_json(access_token, url).await
-    }
+        let cookie_header =
+            HeaderValue::from_str(&format!("PHPSESSID={}", php_session_id.as_str()))
+                .map_err(|_| ApiError::ProtocolViolation("invalid PHPSESSID header"))?;
+        let referer_header = HeaderValue::from_str(&format!(
+            "https://www.pixiv.net/users/{user_id}/bookmarks/artworks"
+        ))
+        .map_err(|_| ApiError::ProtocolViolation("invalid referer header"))?;
 
-    /// Fetches a single page of user-added bookmark tags for `user_id` and `restrict`,
-    /// or follows a validated Pixiv `next_url` pagination cursor.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
-    pub async fn bookmark_tags_page(
-        &self,
-        access_token: &AccessToken,
-        user_id: i64,
-        restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> Result<BookmarkTagsPage, ApiError> {
-        let url = match next_url {
-            Some(raw) => validate_bookmark_tags_next_url(raw)?,
-            None => Url::parse_with_params(
-                BOOKMARK_TAGS_URL,
-                [
-                    ("user_id", user_id.to_string()),
-                    ("restrict", restrict.as_api_str().to_owned()),
-                ],
-            )
-            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmark tags URL"))?,
-        };
+        let runtime = shared_tokio_runtime()?;
+        let client = self.web_http.clone();
+        let url_display = url.to_string();
+        let url_for_err = url_display.clone();
 
-        self.get_authenticated_json(access_token, url).await
+        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
+            let response = client
+                .get(url)
+                .header(COOKIE, cookie_header)
+                .header(REFERER, referer_header)
+                .send()
+                .await
+                .map_err(|error| {
+                    eprintln!("[pixiview][web-ajax] GET {url_for_err} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after(response.headers());
+            let body = response
+                .text()
+                .await
+                .map_err(|error| ApiError::from_reqwest(&error))?;
+            Ok::<_, ApiError>((status, retry_after, body))
+        }))
+        .await
+        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+        if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][web-ajax] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
+            return Err(classify_http_error(status, retry_after, &body));
+        }
+
+        parse_web_bookmark_tags_page(&body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ApiError, classify_http_error, parse_auth_session, validate_bookmark_tags_next_url,
-        validate_bookmarks_next_url,
+        ApiError, WebBookmarkTagEntry, classify_http_error, parse_auth_session,
+        parse_web_bookmark_tags_page, validate_bookmarks_next_url,
     };
 
     #[test]
@@ -581,18 +745,6 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            validate_bookmark_tags_next_url(
-                "https://app-api.pixiv.net/v1/user/bookmark-tags/illust?user_id=1&restrict=public&offset=30"
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_bookmark_tags_next_url(
-                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1"
-            )
-            .is_err()
-        );
     }
 
     #[test]
@@ -620,6 +772,75 @@ mod tests {
                 code: 400,
                 detail: Some("invalid parameter".to_owned()),
             }
+        );
+    }
+
+    #[test]
+    fn parses_web_ajax_bookmark_tags_object_and_php_empty_array() {
+        let with_tags = r#"{
+            "error": false,
+            "message": "",
+            "body": {
+                "works": [
+                    { "id": "101", "bookmarkData": { "id": "9001", "private": false } },
+                    { "id": 102, "bookmarkData": { "id": 9002, "private": false } },
+                    { "id": "103", "bookmarkData": null }
+                ],
+                "total": 20000,
+                "bookmarkTags": {
+                    "9001": ["wallpaper", "fav-2026"]
+                }
+            }
+        }"#;
+        let page = parse_web_bookmark_tags_page(with_tags);
+        assert!(page.is_ok());
+        let Ok(page) = page else {
+            return;
+        };
+        assert_eq!(page.works_count, 3);
+        assert_eq!(page.total, 20_000);
+        assert_eq!(
+            page.entries,
+            vec![
+                WebBookmarkTagEntry {
+                    illust_id: 101,
+                    tags: vec!["wallpaper".to_owned(), "fav-2026".to_owned()],
+                },
+                WebBookmarkTagEntry {
+                    illust_id: 102,
+                    tags: Vec::new(),
+                },
+                WebBookmarkTagEntry {
+                    illust_id: 103,
+                    tags: Vec::new(),
+                },
+            ]
+        );
+
+        // PHP empty associative array serialized as `[]`
+        let empty_php_array = r#"{
+            "error": false,
+            "message": "",
+            "body": {
+                "works": [
+                    { "id": "201", "bookmarkData": { "id": "9999", "private": true } }
+                ],
+                "total": 1,
+                "bookmarkTags": []
+            }
+        }"#;
+        let empty_page = parse_web_bookmark_tags_page(empty_php_array);
+        assert!(empty_page.is_ok());
+        let Ok(empty_page) = empty_page else {
+            return;
+        };
+        assert_eq!(empty_page.works_count, 1);
+        assert_eq!(
+            empty_page.entries,
+            vec![WebBookmarkTagEntry {
+                illust_id: 201,
+                tags: Vec::new(),
+            }]
         );
     }
 }

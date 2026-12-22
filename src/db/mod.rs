@@ -347,30 +347,33 @@ impl BookmarkStore {
         Ok(())
     }
 
-    /// Replaces all user-added bookmark tag links for the given `bookmark_private` visibility.
+    /// Updates user-added bookmark tags (`source = 'bookmark'`) for a batch of illustrations
+    /// returned by Pixiv's Web Ajax endpoint, returning how many illustrations changed.
     ///
-    /// Preserves illustration-owned tags (`source = 'illust'`) and links each custom tag
-    /// (`source = 'bookmark'`) only to illustrations present in `illusts`.
+    /// Preserves illustration-owned tags (`source = 'illust'`) and skips illustrations not yet
+    /// present in `illusts`.
     ///
     /// # Errors
     /// Returns [`DbError::Query`] if the transaction fails.
-    pub async fn replace_user_bookmark_tags(
+    pub async fn upsert_user_bookmark_tags_batch(
         &self,
-        bookmark_private: bool,
-        assignments: &[(String, Vec<i64>)],
-    ) -> Result<(), DbError> {
+        entries: &[(i64, Vec<String>)],
+    ) -> Result<usize, DbError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
         let conn = self.connect()?;
         conn.execute("BEGIN IMMEDIATE", ())
             .await
             .map_err(|error| DbError::Query(error.to_string()))?;
 
-        let result = replace_user_bookmark_tags_inner(&conn, bookmark_private, assignments).await;
+        let result = upsert_user_bookmark_tags_batch_inner(&conn, entries).await;
         match result {
-            Ok(()) => {
+            Ok(changed) => {
                 conn.execute("COMMIT", ())
                     .await
                     .map_err(|error| DbError::Query(error.to_string()))?;
-                Ok(())
+                Ok(changed)
             }
             Err(error) => {
                 let _ = conn.execute("ROLLBACK", ()).await;
@@ -484,40 +487,88 @@ async fn upsert_bookmarks_inner(
     Ok(())
 }
 
-async fn replace_user_bookmark_tags_inner(
+async fn existing_user_bookmark_tags(
     conn: &Connection,
-    bookmark_private: bool,
-    assignments: &[(String, Vec<i64>)],
-) -> Result<(), DbError> {
-    let flag = i64::from(bookmark_private);
-    conn.execute(
-        "DELETE FROM illust_tags \
-         WHERE source = ?1 \
-           AND illust_id IN (SELECT id FROM illusts WHERE bookmark_private = ?2)",
-        (TAG_SOURCE_BOOKMARK, flag),
-    )
-    .await
-    .map_err(|error| DbError::Query(error.to_string()))?;
+    illust_id: i64,
+) -> Result<HashSet<String>, DbError> {
+    let mut rows = conn
+        .query(
+            "SELECT t.name FROM illust_tags it \
+             JOIN tags t ON t.id = it.tag_id \
+             WHERE it.illust_id = ?1 AND it.source = ?2",
+            (illust_id, TAG_SOURCE_BOOKMARK),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+    let mut existing = HashSet::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?
+    {
+        let name: String = row
+            .get(0)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        existing.insert(name);
+    }
+    Ok(existing)
+}
 
-    for (tag_name, illust_ids) in assignments {
-        let trimmed = tag_name.trim();
-        if trimmed.is_empty() || illust_ids.is_empty() {
+async fn upsert_user_bookmark_tags_batch_inner(
+    conn: &Connection,
+    entries: &[(i64, Vec<String>)],
+) -> Result<usize, DbError> {
+    let mut changed: usize = 0;
+
+    for (illust_id, raw_tags) in entries {
+        let normalized: HashSet<String> = raw_tags
+            .iter()
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let current = existing_user_bookmark_tags(conn, *illust_id).await?;
+        if current == normalized {
             continue;
         }
-        let Some(tag_id) = ensure_tag_id(conn, trimmed, None).await? else {
+
+        // Only link user bookmark tags for illustrations stored in `illusts`.
+        let mut exists_rows = conn
+            .query("SELECT 1 FROM illusts WHERE id = ?1", [*illust_id])
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        if exists_rows
+            .next()
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?
+            .is_none()
+        {
             continue;
-        };
-        for &illust_id in illust_ids {
+        }
+
+        conn.execute(
+            "DELETE FROM illust_tags WHERE illust_id = ?1 AND source = ?2",
+            (*illust_id, TAG_SOURCE_BOOKMARK),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+
+        for tag_name in &normalized {
+            let Some(tag_id) = ensure_tag_id(conn, tag_name, None).await? else {
+                continue;
+            };
             conn.execute(
                 "INSERT OR IGNORE INTO illust_tags (illust_id, tag_id, source) \
-                 SELECT id, ?2, ?3 FROM illusts WHERE id = ?1",
-                (illust_id, tag_id, TAG_SOURCE_BOOKMARK),
+                 VALUES (?1, ?2, ?3)",
+                (*illust_id, tag_id, TAG_SOURCE_BOOKMARK),
             )
             .await
             .map_err(|error| DbError::Query(error.to_string()))?;
         }
+        changed = changed.saturating_add(1);
     }
-    Ok(())
+
+    Ok(changed)
 }
 
 async fn ensure_tag_id(
@@ -971,16 +1022,24 @@ mod tests {
     async fn user_bookmark_tags_merge_without_double_counting_and_survive_reupsert() {
         let store = seeded_store().await;
         // Add custom user tag "wallpaper" to 101 & 102, and overlapping illust tag "風景" to 101
-        store
-            .replace_user_bookmark_tags(
-                false,
-                &[
-                    ("wallpaper".to_owned(), vec![101, 102]),
-                    ("風景".to_owned(), vec![101]),
-                ],
-            )
+        let changed = store
+            .upsert_user_bookmark_tags_batch(&[
+                (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
+                (102, vec!["wallpaper".to_owned()]),
+            ])
             .await
             .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(changed, 2);
+
+        // Re-running with identical bookmark tags reports 0 changes (enables fast incremental stop)
+        let unchanged = store
+            .upsert_user_bookmark_tags_batch(&[
+                (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
+                (102, vec!["wallpaper".to_owned()]),
+            ])
+            .await
+            .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(unchanged, 0);
 
         // Re-upserting illust 101 should NOT erase its user-added "wallpaper" tag
         let reupserted = make_bookmark(
@@ -1065,9 +1124,10 @@ mod tests {
         let rebuilt = BookmarkStore::open(&db_path)
             .await
             .unwrap_or_else(|_| std::process::abort());
-        rebuilt
-            .replace_user_bookmark_tags(false, &[])
+        let changed = rebuilt
+            .upsert_user_bookmark_tags_batch(&[])
             .await
             .unwrap_or_else(|_| std::process::abort());
+        assert_eq!(changed, 0);
     }
 }

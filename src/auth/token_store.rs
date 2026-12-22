@@ -5,18 +5,21 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::LoginError;
-use crate::pixiv::{PixivAccount, RefreshToken};
+use crate::pixiv::{PhpSessionId, PixivAccount, RefreshToken};
 
 /// Persisted session metadata stored on disk between launches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredSession {
     pub refresh_token: RefreshToken,
+    pub php_session_id: Option<PhpSessionId>,
     pub user: PixivAccount,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredSessionDisk {
     refresh_token: String,
+    #[serde(default)]
+    php_session_id: Option<String>,
     user: PixivAccount,
 }
 
@@ -68,8 +71,14 @@ fn load_from(path: &Path) -> Result<Option<StoredSession>, LoginError> {
     if trimmed.is_empty() {
         return Ok(None);
     }
+    let php_session_id = parsed
+        .php_session_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PhpSessionId::from);
     Ok(Some(StoredSession {
         refresh_token: RefreshToken::from(trimmed.to_owned()),
+        php_session_id,
         user: parsed.user,
     }))
 }
@@ -77,6 +86,10 @@ fn load_from(path: &Path) -> Result<Option<StoredSession>, LoginError> {
 fn save_to(path: &Path, session: &StoredSession) -> Result<(), LoginError> {
     let payload = StoredSessionDisk {
         refresh_token: session.refresh_token.as_str().to_owned(),
+        php_session_id: session
+            .php_session_id
+            .as_ref()
+            .map(|cookie| cookie.as_str().to_owned()),
         user: session.user.clone(),
     };
     let bytes =
@@ -141,6 +154,7 @@ mod tests {
 
         let session = StoredSession {
             refresh_token: RefreshToken::from("pixiv-refresh-secret"),
+            php_session_id: Some(PhpSessionId::from("12345_secret_phpsessid")),
             user: PixivAccount {
                 id: 42_000,
                 name: "Pixiv User".to_owned(),
