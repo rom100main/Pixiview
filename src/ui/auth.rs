@@ -224,6 +224,7 @@ impl WorkspaceView {
         self.browse.index_generation.advance();
         self.browse.followed_artists = std::sync::Arc::from([]);
         self.feeds.clear_all();
+        self.search.clear();
         self.editor.clear();
         self.nav.history.clear();
 

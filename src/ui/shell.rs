@@ -7,7 +7,7 @@ use std::ops::Range;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, Selectable, StyledExt};
 use gpui_kit::component::{
-    ActiveTheme, TitleBar,
+    ActiveTheme, Sizable, TitleBar,
     alert::Alert,
     avatar::Avatar,
     button::{Button, ButtonVariants},
@@ -323,18 +323,7 @@ impl WorkspaceView {
             Page::Home => self.render_remote_feed_page(FeedKind::Home, cx),
             Page::Rankings => self.render_remote_feed_page(FeedKind::Rankings, cx),
             Page::Feed => self.render_remote_feed_page(FeedKind::Feed, cx),
-            Page::Search => Self::render_placeholder_page(
-                "Search",
-                if self.nav.global_query.is_empty() {
-                    "Search illustrations and artists coming in Milestone 4.".to_owned()
-                } else {
-                    format!(
-                        "Pending search for “{}” (coming in Milestone 4).",
-                        self.nav.global_query
-                    )
-                },
-                cx,
-            ),
+            Page::Search => self.render_search_page(cx),
             Page::IllustDetail(id) => Self::render_placeholder_page(
                 "Illustration",
                 format!("Illustration #{id} detail view coming in Milestone 5."),
@@ -420,17 +409,96 @@ impl WorkspaceView {
             )
             .into_any_element()
     }
+    fn render_autocomplete_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.search.autocomplete_open || self.search.autocomplete.is_empty() {
+            return None;
+        }
+
+        let mut list_box = v_flex()
+            .id("autocomplete-popover")
+            .occlude()
+            .w_96()
+            .max_w_full()
+            .p_1p5()
+            .gap_0p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .shadow_md()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Tag suggestions"),
+                    )
+                    .child(
+                        Button::new("ac-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .accessibility_label("Close suggestions")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dismiss_autocomplete(cx);
+                            })),
+                    ),
+            );
+
+        for (ix, tag) in self.search.autocomplete.iter().take(8).enumerate() {
+            let name = tag.name.clone();
+            let label = match &tag.translated_name {
+                Some(en) if !en.is_empty() && !en.eq_ignore_ascii_case(&name) => {
+                    format!("#{name}  ·  {en}")
+                }
+                _ => format!("#{name}"),
+            };
+            list_box = list_box.child(
+                Button::new(SharedString::from(format!("ac-tag-{ix}")))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_search_tag(&name, window, cx);
+                    })),
+            );
+        }
+
+        Some(
+            div()
+                .absolute()
+                .top(px(50.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(list_box)
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_content_list(window);
         self.sync_remote_lists(window);
+        self.sync_search_lists(window);
         v_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(window, cx))
             .child(self.body(cx))
+            .when_some(self.render_autocomplete_overlay(cx), |root, overlay| {
+                root.child(overlay)
+            })
     }
 }

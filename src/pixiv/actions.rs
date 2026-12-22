@@ -11,6 +11,8 @@ const ILLUST_DETAIL_URL: &str = "https://app-api.pixiv.net/v1/illust/detail";
 const BOOKMARK_DETAIL_URL: &str = "https://app-api.pixiv.net/v2/illust/bookmark/detail";
 const BOOKMARK_ADD_URL: &str = "https://app-api.pixiv.net/v2/illust/bookmark/add";
 const BOOKMARK_DELETE_URL: &str = "https://app-api.pixiv.net/v1/illust/bookmark/delete";
+const USER_FOLLOW_ADD_URL: &str = "https://app-api.pixiv.net/v1/user/follow/add";
+const USER_FOLLOW_DELETE_URL: &str = "https://app-api.pixiv.net/v1/user/follow/delete";
 
 /// Tag entry returned by `/v2/illust/bookmark/detail`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -141,6 +143,44 @@ impl PixivClient {
         let params = vec![("illust_id", illust_id.to_string())];
         self.post_app_api_form(access_token, BOOKMARK_DELETE_URL, params)
             .await
+    }
+
+    /// Follows a Pixiv artist (`public` or `private`) via `POST /v1/user/follow/add`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on transport or HTTP failure.
+    pub async fn follow_user(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+    ) -> Result<(), ApiError> {
+        self.post_app_api_form(
+            access_token,
+            USER_FOLLOW_ADD_URL,
+            vec![
+                ("user_id", user_id.to_string()),
+                ("restrict", restrict.as_api_str().to_owned()),
+            ],
+        )
+        .await
+    }
+
+    /// Unfollows a Pixiv artist via `POST /v1/user/follow/delete`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on transport or HTTP failure.
+    pub async fn unfollow_user(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+    ) -> Result<(), ApiError> {
+        self.post_app_api_form(
+            access_token,
+            USER_FOLLOW_DELETE_URL,
+            vec![("user_id", user_id.to_string())],
+        )
+        .await
     }
 }
 

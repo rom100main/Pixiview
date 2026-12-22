@@ -484,6 +484,48 @@ impl BookmarkStore {
         }
     }
 
+    /// Inserts or updates a single followed artist row in local cache.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn upsert_followed_artist(
+        &self,
+        artist: &UpsertFollowedArtist,
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO followed_artists (user_id, name, account, profile_image_url, is_private, follow_order) \
+             VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT MAX(follow_order) FROM followed_artists), 0) + 1) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                name = excluded.name, \
+                account = excluded.account, \
+                profile_image_url = COALESCE(excluded.profile_image_url, followed_artists.profile_image_url), \
+                is_private = excluded.is_private",
+            (
+                artist.user_id,
+                artist.name.as_str(),
+                artist.account.as_str(),
+                artist.profile_image_url.as_deref(),
+                i64::from(artist.private),
+            ),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes a single artist from the local `followed_artists` cache.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_followed_artist(&self, user_id: i64) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM followed_artists WHERE user_id = ?1", [user_id])
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
     /// Returns followed artists ordered from most favorite to least by local bookmark count.
     ///
     /// # Errors

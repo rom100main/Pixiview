@@ -9,6 +9,8 @@ mod projection;
 mod remote;
 mod right_panel;
 mod right_panel_view;
+mod search;
+mod search_controls;
 mod shell;
 mod sync;
 mod tag_panel;
@@ -32,6 +34,8 @@ use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::remote::{FeedKind, RemoteFeeds};
 use self::right_panel::BookmarkEditorState;
+use self::search::SearchState;
+use self::search_controls::SearchControls;
 use self::sync::SyncState;
 use crate::db::{
     BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
@@ -119,6 +123,8 @@ pub struct WorkspaceView {
     sync: SyncState,
     browse: BrowseState,
     feeds: RemoteFeeds,
+    search: SearchState,
+    search_controls: SearchControls,
     editor: BookmarkEditorState,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
@@ -162,6 +168,9 @@ impl WorkspaceView {
         let tag_search_sub =
             cx.subscribe_in(&tag_search_input, window, Self::on_tag_search_input_event);
         let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
+        let (search_controls, search_subs) = SearchControls::new(window, cx);
+        let mut subscriptions = vec![global_search_sub, search_sub, tag_search_sub, sort_sub];
+        subscriptions.extend(search_subs);
 
         Self {
             client,
@@ -172,6 +181,8 @@ impl WorkspaceView {
             sync: SyncState::default(),
             browse: BrowseState::default(),
             feeds: RemoteFeeds::default(),
+            search: SearchState::default(),
+            search_controls,
             editor: BookmarkEditorState::default(),
             global_search_input,
             search_input,
@@ -182,7 +193,7 @@ impl WorkspaceView {
             content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             synced_grid_rows: 0,
             last_tile_px: 150.0,
-            _subscriptions: vec![global_search_sub, search_sub, tag_search_sub, sort_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -205,11 +216,19 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_page_entered(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_autocomplete(cx);
         match self.nav.page {
             Page::Home => self.ensure_feed_loaded(FeedKind::Home, cx),
             Page::Rankings => self.ensure_feed_loaded(FeedKind::Rankings, cx),
             Page::Feed => self.ensure_feed_loaded(FeedKind::Feed, cx),
-            Page::Bookmarks | Page::Search | Page::IllustDetail(_) | Page::Artist(_) => {}
+            Page::Search => {
+                if self.nav.global_query.trim().is_empty() {
+                    self.ensure_trending_loaded(cx);
+                } else if self.search.query.word != self.nav.global_query.trim() {
+                    self.execute_current_search(cx);
+                }
+            }
+            Page::Bookmarks | Page::IllustDetail(_) | Page::Artist(_) => {}
         }
     }
 
@@ -228,6 +247,7 @@ impl WorkspaceView {
         self.global_search_input
             .update(cx, |input, cx| input.set_value(trimmed, window, cx));
         self.nav.page = Page::Search;
+        self.execute_current_search(cx);
         cx.notify();
     }
 
@@ -257,9 +277,14 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(event, InputEvent::PressEnter { .. }) {
-            let query = input.read(cx).value().to_string();
-            self.open_search_query(&query, window, cx);
+        let query = input.read(cx).value().to_string();
+        match event {
+            InputEvent::Change => self.schedule_autocomplete(&query, cx),
+            InputEvent::PressEnter { .. } => {
+                self.search.autocomplete_open = false;
+                self.open_search_query(&query, window, cx);
+            }
+            _ => {}
         }
     }
 
