@@ -26,7 +26,7 @@ use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::detail::{DetailRightPaneMode, LikeStatus};
 use crate::ui::navigation::Page;
 
-pub(super) const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
+pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
 
 pub(super) fn format_short_date(raw: &str) -> &str {
     raw.get(..10).unwrap_or(raw)
@@ -70,6 +70,10 @@ impl WorkspaceView {
                         };
                         let page_num = index.saturating_add(1);
                         let page_total = this.detail.page_urls.len();
+                        let viewer_w = this.detail.last_viewer_width;
+                        let radius = cx.theme().radius;
+                        let spinner_color = cx.theme().primary;
+                        let loading_bg = cx.theme().muted;
                         v_flex()
                             .w_full()
                             .px_4()
@@ -79,15 +83,28 @@ impl WorkspaceView {
                             .child(
                                 div()
                                     .relative()
-                                    .w_full()
-                                    .rounded(cx.theme().radius)
+                                    .w(px(viewer_w))
+                                    .rounded(radius)
                                     .overflow_hidden()
-                                    .bg(cx.theme().muted)
                                     .child(
+                                        // Use explicit absolute pixel width with Auto height so GPUI
+                                        // computes the exact aspect-ratio height instead of using the
+                                        // raw full-resolution pixel height of the original image.
                                         img(SharedString::from(url.clone()))
-                                            .w_full()
-                                            .rounded(cx.theme().radius)
-                                            .object_fit(ObjectFit::Contain),
+                                            .w(px(viewer_w))
+                                            .rounded(radius)
+                                            .object_fit(ObjectFit::Contain)
+                                            .with_loading(move || {
+                                                h_flex()
+                                                    .w(px(viewer_w))
+                                                    .h(px(240.))
+                                                    .rounded(radius)
+                                                    .bg(loading_bg)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(Spinner::new().color(spinner_color))
+                                                    .into_any_element()
+                                            }),
                                     )
                                     .when(page_total > 1, |frame| {
                                         frame.child(
@@ -97,7 +114,7 @@ impl WorkspaceView {
                                                 .right_2()
                                                 .px_2()
                                                 .py_0p5()
-                                                .rounded(cx.theme().radius)
+                                                .rounded(radius)
                                                 .bg(cx.theme().background.opacity(0.8))
                                                 .text_xs()
                                                 .font_semibold()

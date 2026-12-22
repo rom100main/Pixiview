@@ -467,7 +467,7 @@ impl Render for WorkspaceView {
         self.sync_content_list(window);
         self.sync_remote_lists(window);
         self.sync_search_lists(window);
-        self.sync_detail_lists();
+        self.sync_detail_lists(window);
         self.sync_artist_lists(window);
         v_flex()
             .relative()

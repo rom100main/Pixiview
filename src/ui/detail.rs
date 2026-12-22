@@ -2,8 +2,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, px};
+use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
+use super::pages::illust_detail::DETAIL_RIGHT_PANEL_PX;
 use super::remote::fetch_with_session_refresh;
 use super::search::LoadStatus;
 use super::{Generation, WorkspaceView};
@@ -47,6 +48,7 @@ pub struct IllustDetailState {
     pub like_task: Option<Task<()>>,
     pub images_scroll: ListState,
     pub synced_image_count: usize,
+    pub last_viewer_width: f32,
     pub comments_scroll: ListState,
     pub synced_comment_count: usize,
 }
@@ -74,6 +76,7 @@ impl Default for IllustDetailState {
             like_task: None,
             images_scroll: ListState::new(0, ListAlignment::Top, px(500.)),
             synced_image_count: 0,
+            last_viewer_width: 560.0,
             comments_scroll: ListState::new(0, ListAlignment::Top, px(240.)),
             synced_comment_count: 0,
         }
@@ -85,12 +88,15 @@ impl IllustDetailState {
         self.right_mode = mode;
     }
 
-    pub fn sync_lists(&mut self) {
+    pub fn sync_lists(&mut self, viewer_width: f32) {
+        let clamped_width = viewer_width.max(200.0);
         let img_count = self.page_urls.len();
-        if img_count != self.synced_image_count {
+        let width_changed = (clamped_width - self.last_viewer_width).abs() >= 1.0;
+        if img_count != self.synced_image_count || width_changed {
             self.images_scroll
                 .splice(0..self.synced_image_count, img_count);
             self.synced_image_count = img_count;
+            self.last_viewer_width = clamped_width;
         }
 
         let comment_count = self.comments.len();
@@ -139,8 +145,10 @@ impl IllustDetailState {
 }
 
 impl WorkspaceView {
-    pub(super) fn sync_detail_lists(&mut self) {
-        self.detail.sync_lists();
+    pub(super) fn sync_detail_lists(&mut self, window: &Window) {
+        let viewer_width =
+            (Self::central_available_width(window) - DETAIL_RIGHT_PANEL_PX).max(200.0);
+        self.detail.sync_lists(viewer_width);
     }
 
     pub(super) fn set_detail_right_mode(
