@@ -20,6 +20,7 @@ use crate::pixiv::{
 
 const OWNER_USER_ID_KEY: &str = "owner_user_id";
 const FULL_SYNC_COMPLETED_KEY: &str = "full_sync_completed";
+const WEB_TAGS_FULL_SYNC_COMPLETED_KEY: &str = "web_tags_full_sync_completed";
 const WEB_AJAX_PAGE_LIMIT: usize = 100;
 const ADAPTIVE_RATE_LIMIT_DELAY: Duration = Duration::from_secs(1);
 
@@ -105,12 +106,17 @@ async fn clear_stream_cursor(store: &BookmarkStore, restrict: BookmarkRestrict) 
         .await;
 }
 
-async fn clear_all_resume_state(store: &BookmarkStore) {
+async fn clear_bookmarks_resume_state(store: &BookmarkStore) {
     for restrict in [BookmarkRestrict::Public, BookmarkRestrict::Private] {
         clear_stream_cursor(store, restrict).await;
         let _ = store
             .delete_sync_state(resume_stream_done_key(restrict))
             .await;
+    }
+}
+
+async fn clear_web_tags_resume_state(store: &BookmarkStore) {
+    for restrict in [BookmarkRestrict::Public, BookmarkRestrict::Private] {
         let _ = store
             .delete_sync_state(resume_web_tags_offset_key(restrict))
             .await;
@@ -135,6 +141,7 @@ pub enum SyncProgress {
         new_count: usize,
     },
     SessionRefreshed(AuthSession),
+    ReauthRequired(String),
     Completed {
         fetched: usize,
         new_count: usize,
@@ -530,13 +537,18 @@ fn build_page_batch(
     (batch, page_new)
 }
 
+enum PhaseOutcome {
+    Done,
+    ReauthRequired(String),
+}
+
 async fn sync_stream<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
     session: &mut AuthSession,
     restrict: BookmarkRestrict,
     incremental: bool,
     totals: &mut SyncTotals,
-) -> Result<(), String> {
+) -> Result<PhaseOutcome, String> {
     let mut known_ids: HashSet<i64> = ctx
         .store
         .existing_illust_ids(restrict.is_private())
@@ -579,6 +591,9 @@ async fn sync_stream<A: BookmarkApi>(
         .await
         {
             Ok(page) => page,
+            Err(error) if error.requires_reauth() => {
+                return Ok(PhaseOutcome::ReauthRequired(error.to_string()));
+            }
             Err(error) if next_url.is_some() && error.is_bad_request() => {
                 eprintln!(
                     "[pixiview][sync] ending {} stream early after persistent HTTP 400 on cursor={next_url:?}: {error}",
@@ -638,7 +653,18 @@ async fn sync_stream<A: BookmarkApi>(
         clear_stream_cursor(ctx.store, restrict).await;
     }
 
-    Ok(())
+    Ok(PhaseOutcome::Done)
+}
+
+fn web_tags_progress_label(scope: &str, offset: usize, total: usize) -> String {
+    if total > 0 {
+        format!(
+            "Syncing {scope} bookmark tags ({}/{total})…",
+            offset.min(total)
+        )
+    } else {
+        format!("Syncing {scope} bookmark tags ({offset})…")
+    }
 }
 
 async fn sync_web_bookmark_tags<A: BookmarkApi>(
@@ -648,7 +674,8 @@ async fn sync_web_bookmark_tags<A: BookmarkApi>(
     restrict: BookmarkRestrict,
     incremental: bool,
     totals: &mut SyncTotals,
-) -> Result<bool, String> {
+) -> Result<PhaseOutcome, String> {
+    let scope = restrict.as_api_str();
     let mut offset: usize = if incremental {
         0
     } else {
@@ -684,10 +711,12 @@ async fn sync_web_bookmark_tags<A: BookmarkApi>(
             Ok(page) => page,
             Err(ApiError::Unauthorized | ApiError::Forbidden) => {
                 eprintln!(
-                    "[pixiview][sync] PHPSESSID web session expired or rejected while fetching {} bookmark tags — sign out and sign in again to refresh",
-                    restrict.as_api_str()
+                    "[pixiview][sync] PHPSESSID web session expired or rejected while fetching {scope} bookmark tags — requesting reconnect"
                 );
-                return Ok(false);
+                return Ok(PhaseOutcome::ReauthRequired(
+                    "Your Pixiv web session expired. Sign in again to sync bookmark tags."
+                        .to_owned(),
+                ));
             }
             Err(error) => return Err(error.to_string()),
         };
@@ -714,6 +743,12 @@ async fn sync_web_bookmark_tags<A: BookmarkApi>(
                 .await
                 .map_err(|error| error.to_string())?;
         }
+
+        let _ = ctx
+            .progress_tx
+            .unbounded_send(SyncProgress::Phase(web_tags_progress_label(
+                scope, offset, page.total,
+            )));
 
         if changed > 0 {
             let _ = ctx.progress_tx.unbounded_send(SyncProgress::BatchSaved {
@@ -744,7 +779,7 @@ async fn sync_web_bookmark_tags<A: BookmarkApi>(
             .await;
     }
 
-    Ok(true)
+    Ok(PhaseOutcome::Done)
 }
 
 async fn run_bookmarks_phase<A: BookmarkApi>(
@@ -752,7 +787,7 @@ async fn run_bookmarks_phase<A: BookmarkApi>(
     session: &mut AuthSession,
     incremental: bool,
     totals: &mut SyncTotals,
-) -> Result<(), String> {
+) -> Result<PhaseOutcome, String> {
     for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
         .into_iter()
         .enumerate()
@@ -776,7 +811,11 @@ async fn run_bookmarks_phase<A: BookmarkApi>(
         let _ = ctx
             .progress_tx
             .unbounded_send(SyncProgress::Phase(format!("Syncing {scope} bookmarks…")));
-        sync_stream(ctx, session, restrict, incremental, totals).await?;
+        if let PhaseOutcome::ReauthRequired(reason) =
+            sync_stream(ctx, session, restrict, incremental, totals).await?
+        {
+            return Ok(PhaseOutcome::ReauthRequired(reason));
+        }
         if !incremental {
             let _ = ctx
                 .store
@@ -784,7 +823,7 @@ async fn run_bookmarks_phase<A: BookmarkApi>(
                 .await;
         }
     }
-    Ok(())
+    Ok(PhaseOutcome::Done)
 }
 
 async fn run_web_tags_phase<A: BookmarkApi>(
@@ -792,12 +831,14 @@ async fn run_web_tags_phase<A: BookmarkApi>(
     session: &AuthSession,
     incremental: bool,
     totals: &mut SyncTotals,
-) -> Result<(), String> {
+) -> Result<PhaseOutcome, String> {
     let Some(php_session_id) = session.php_session_id.as_ref() else {
         eprintln!(
-            "[pixiview][sync] skipping user-added bookmark tags (no PHPSESSID cookie stored — sign out and sign in again to enable)"
+            "[pixiview][sync] PHPSESSID cookie missing — requesting reconnect to sync user bookmark tags"
         );
-        return Ok(());
+        return Ok(PhaseOutcome::ReauthRequired(
+            "Sign in again to capture your Pixiv web session for user bookmark tags.".to_owned(),
+        ));
     };
 
     for (idx, restrict) in [BookmarkRestrict::Public, BookmarkRestrict::Private]
@@ -823,7 +864,7 @@ async fn run_web_tags_phase<A: BookmarkApi>(
         let _ = ctx.progress_tx.unbounded_send(SyncProgress::Phase(format!(
             "Syncing {scope} bookmark tags…"
         )));
-        let valid_cookie = sync_web_bookmark_tags(
+        if let PhaseOutcome::ReauthRequired(reason) = sync_web_bookmark_tags(
             ctx,
             php_session_id,
             session.user.id,
@@ -831,9 +872,9 @@ async fn run_web_tags_phase<A: BookmarkApi>(
             incremental,
             totals,
         )
-        .await?;
-        if !valid_cookie {
-            break;
+        .await?
+        {
+            return Ok(PhaseOutcome::ReauthRequired(reason));
         }
         if !incremental {
             let _ = ctx
@@ -842,7 +883,7 @@ async fn run_web_tags_phase<A: BookmarkApi>(
                 .await;
         }
     }
-    Ok(())
+    Ok(PhaseOutcome::Done)
 }
 
 /// Synchronizes all `public` and `private` Pixiv bookmarks (via App API) followed by
@@ -860,14 +901,21 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
         return;
     }
 
-    let full_done = store
+    let bookmarks_full_done = store
         .get_sync_state(FULL_SYNC_COMPLETED_KEY)
         .await
         .ok()
         .flatten()
         .as_deref()
         == Some("1");
-    let incremental = full_done;
+    let web_tags_full_done = store
+        .get_sync_state(WEB_TAGS_FULL_SYNC_COMPLETED_KEY)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("1");
+
     let mut totals = SyncTotals {
         fetched: 0,
         new_count: 0,
@@ -880,21 +928,42 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
         progress_tx: &progress_tx,
     };
 
-    if let Err(error) = run_bookmarks_phase(&ctx, &mut session, incremental, &mut totals).await {
-        eprintln!("[pixiview][sync] bookmarks sync failed: {error}");
-        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-        return;
+    match run_bookmarks_phase(&ctx, &mut session, bookmarks_full_done, &mut totals).await {
+        Ok(PhaseOutcome::Done) => {
+            if !bookmarks_full_done {
+                let _ = store.set_sync_state(FULL_SYNC_COMPLETED_KEY, "1").await;
+                clear_bookmarks_resume_state(store).await;
+            }
+        }
+        Ok(PhaseOutcome::ReauthRequired(reason)) => {
+            let _ = progress_tx.unbounded_send(SyncProgress::ReauthRequired(reason));
+            return;
+        }
+        Err(error) => {
+            eprintln!("[pixiview][sync] bookmarks sync failed: {error}");
+            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+            return;
+        }
     }
 
-    if let Err(error) = run_web_tags_phase(&ctx, &session, incremental, &mut totals).await {
-        eprintln!("[pixiview][sync] web bookmark tags sync failed: {error}");
-        let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
-        return;
-    }
-
-    if !full_done {
-        let _ = store.set_sync_state(FULL_SYNC_COMPLETED_KEY, "1").await;
-        clear_all_resume_state(store).await;
+    match run_web_tags_phase(&ctx, &session, web_tags_full_done, &mut totals).await {
+        Ok(PhaseOutcome::Done) => {
+            if !web_tags_full_done {
+                let _ = store
+                    .set_sync_state(WEB_TAGS_FULL_SYNC_COMPLETED_KEY, "1")
+                    .await;
+                clear_web_tags_resume_state(store).await;
+            }
+        }
+        Ok(PhaseOutcome::ReauthRequired(reason)) => {
+            let _ = progress_tx.unbounded_send(SyncProgress::ReauthRequired(reason));
+            return;
+        }
+        Err(error) => {
+            eprintln!("[pixiview][sync] web bookmark tags sync failed: {error}");
+            let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
+            return;
+        }
     }
 
     let _ = progress_tx.unbounded_send(SyncProgress::Completed {
@@ -1251,7 +1320,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovers_from_http_400_and_gracefully_handles_expired_web_cookie() {
+    async fn recovers_from_http_400_and_requests_reauth_on_expired_web_cookie() {
         let store = BookmarkStore::open_in_memory()
             .await
             .unwrap_or_else(|_| std::process::abort());
@@ -1291,17 +1360,30 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SyncProgress::Retrying { .. }))
         );
-        assert!(events.iter().any(|event| matches!(
-            event,
-            SyncProgress::Completed {
-                fetched: 2,
-                new_count: 2
-            }
-        )));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SyncProgress::ReauthRequired(_)))
+        );
         assert!(
             !events
                 .iter()
                 .any(|event| matches!(event, SyncProgress::Failed(_)))
+        );
+        assert_eq!(
+            store
+                .get_sync_state(FULL_SYNC_COMPLETED_KEY)
+                .await
+                .unwrap_or_else(|_| std::process::abort())
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            store
+                .get_sync_state(WEB_TAGS_FULL_SYNC_COMPLETED_KEY)
+                .await
+                .unwrap_or_else(|_| std::process::abort()),
+            None
         );
     }
 

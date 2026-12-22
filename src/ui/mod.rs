@@ -17,8 +17,8 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, ListAlignment, ListState, Subscription, Task,
-    UniformListScrollHandle, Window, px,
+    AnyWindowHandle, AppContext as _, Context, Entity, ListAlignment, ListState, Subscription,
+    Task, UniformListScrollHandle, Window, px,
 };
 
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
@@ -159,6 +159,7 @@ impl Default for BrowseState {
 pub struct WorkspaceView {
     client: PixivClient,
     store: BookmarkStore,
+    window_handle: AnyWindowHandle,
     auth: AuthState,
     sync: SyncState,
     browse: BrowseState,
@@ -201,6 +202,7 @@ impl WorkspaceView {
         Self {
             client,
             store,
+            window_handle: window.window_handle(),
             auth: AuthState::default(),
             sync: SyncState::default(),
             browse: BrowseState::default(),
@@ -356,6 +358,14 @@ impl WorkspaceView {
         let Some(stored) = saved else {
             return false;
         };
+        if stored.php_session_id.is_none() {
+            let _ = clear_session();
+            self.auth.status = Some(
+                "Sign in again to capture your Pixiv web session for user bookmark tags."
+                    .to_owned(),
+            );
+            return false;
+        }
         self.schedule_query(cx);
         self.refresh_with_token(stored.refresh_token, stored.php_session_id, window, cx);
         true
@@ -605,6 +615,10 @@ impl WorkspaceView {
                 self.auth.session = Some(session);
                 true
             }
+            SyncProgress::ReauthRequired(reason) => {
+                self.request_reconnect(reason, cx);
+                false
+            }
             SyncProgress::Completed { fetched, new_count } => {
                 self.sync.fetched_count = fetched;
                 self.sync.new_count = new_count;
@@ -669,6 +683,30 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    fn request_reconnect(&mut self, reason: String, cx: &Context<Self>) {
+        self.sync.task = None;
+        self.sync.countdown_task = None;
+        self.sync.syncing = false;
+        self.sync.phase = None;
+        self.sync.retry = None;
+        self.auth.session = None;
+        self.auth.restoring = false;
+        self.auth.generation.advance();
+        let _ = clear_session();
+
+        let window_handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.start_login(window, cx);
+                    this.auth.status = Some(reason);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Signs out, clears persisted tokens, and reopens the Pixiv sign-in `WebView`.
