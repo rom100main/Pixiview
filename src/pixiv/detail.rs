@@ -67,8 +67,8 @@ pub struct ArtistNeighbors {
     pub next: Option<PixivIllust>,
 }
 
-/// Extracts ordered display image URLs (`large`, falling back to `medium`) for single-page
-/// and multi-page illustrations.
+/// Extracts ordered full-quality display image URLs (`original`, falling back to `large`,
+/// then `medium`) for single-page and multi-page illustrations, matching `PixEz`'s original quality.
 #[must_use]
 pub fn extract_illust_page_urls(illust: &PixivIllust) -> Vec<String> {
     if illust.page_count > 1 && !illust.meta_pages.is_empty() {
@@ -81,16 +81,16 @@ pub fn extract_illust_page_urls(illust: &PixivIllust) -> Vec<String> {
                 continue;
             };
             let picked = imgs
-                .get("large")
+                .get("original")
                 .and_then(serde_json::Value::as_str)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    imgs.get("medium")
+                    imgs.get("large")
                         .and_then(serde_json::Value::as_str)
                         .filter(|s| !s.is_empty())
                 })
                 .or_else(|| {
-                    imgs.get("original")
+                    imgs.get("medium")
                         .and_then(serde_json::Value::as_str)
                         .filter(|s| !s.is_empty())
                 });
@@ -104,10 +104,11 @@ pub fn extract_illust_page_urls(illust: &PixivIllust) -> Vec<String> {
     }
 
     let single = illust
-        .image_urls
-        .large
+        .meta_single_page
+        .original_image_url
         .as_deref()
         .filter(|s| !s.is_empty())
+        .or_else(|| illust.image_urls.large.as_deref().filter(|s| !s.is_empty()))
         .or_else(|| (!illust.image_urls.medium.is_empty()).then_some(&illust.image_urls.medium))
         .or_else(|| {
             (!illust.image_urls.square_medium.is_empty())
@@ -298,25 +299,34 @@ mod tests {
 
     #[test]
     fn extracts_single_and_multi_page_image_urls() {
-        let single = make_illust(10, 1, Vec::new());
+        let mut single = make_illust(10, 1, Vec::new());
         assert_eq!(
             extract_illust_page_urls(&single),
             vec!["https://i.pximg.net/lg/10.jpg".to_owned()]
         );
 
+        single.meta_single_page.original_image_url =
+            Some("https://i.pximg.net/img-original/img/10_p0.png".to_owned());
+        assert_eq!(
+            extract_illust_page_urls(&single),
+            vec!["https://i.pximg.net/img-original/img/10_p0.png".to_owned()]
+        );
+
         let multi = make_illust(
             11,
-            2,
+            3,
             vec![
-                serde_json::json!({"image_urls": {"large": "https://i.pximg.net/p0.jpg", "medium": "https://i.pximg.net/p0m.jpg"}}),
-                serde_json::json!({"image_urls": {"medium": "https://i.pximg.net/p1m.jpg"}}),
+                serde_json::json!({"image_urls": {"original": "https://i.pximg.net/img-original/p0.png", "large": "https://i.pximg.net/p0.jpg"}}),
+                serde_json::json!({"image_urls": {"large": "https://i.pximg.net/p1.jpg", "medium": "https://i.pximg.net/p1m.jpg"}}),
+                serde_json::json!({"image_urls": {"medium": "https://i.pximg.net/p2m.jpg"}}),
             ],
         );
         assert_eq!(
             extract_illust_page_urls(&multi),
             vec![
-                "https://i.pximg.net/p0.jpg".to_owned(),
-                "https://i.pximg.net/p1m.jpg".to_owned(),
+                "https://i.pximg.net/img-original/p0.png".to_owned(),
+                "https://i.pximg.net/p1.jpg".to_owned(),
+                "https://i.pximg.net/p2m.jpg".to_owned(),
             ]
         );
     }

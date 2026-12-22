@@ -23,7 +23,7 @@ const PIXIV_REFERER: &str = "https://www.pixiv.net/";
 const PIXIV_IMAGE_USER_AGENT: &str = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)";
 const ALLOWED_IMAGE_HOST_SUFFIX: &str = "pximg.net";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const SHARD_DIVISOR: u64 = 1_000_000;
 const MAX_CONCURRENT_IMAGE_FETCHES: usize = 20;
 
@@ -69,10 +69,36 @@ fn default_cache_dir() -> Option<PathBuf> {
     Some(dirs::cache_dir()?.join("Pixiview").join("images"))
 }
 
-/// Computes a safe, sharded local cache file path for a Pixiv CDN image URI.
+fn cache_variant_dir(path: &str) -> Option<&str> {
+    let trimmed = path.trim_start_matches('/');
+    if trimmed.starts_with("img-original/") {
+        return Some("original");
+    }
+    if trimmed.starts_with("img-master/") {
+        return Some("large");
+    }
+    if let Some(after_c) = trimmed.strip_prefix("c/") {
+        let spec = after_c.split('/').next()?;
+        if spec == "360x360_70" {
+            return None;
+        }
+        if !spec.is_empty()
+            && spec
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Some(spec);
+        }
+    }
+    None
+}
+
+/// Computes a safe, sharded local cache file path for a Pixiv CDN image URI, separating
+/// resolution variants (`original`, `large`, `540x540_70`, etc.) so they never collide.
 #[must_use]
 pub fn cache_path_for_uri(cache_dir: &Path, uri: &Uri) -> Option<PathBuf> {
-    let raw_name = uri.path().rsplit('/').next()?.trim();
+    let path = uri.path();
+    let raw_name = path.rsplit('/').next()?.trim();
     if raw_name.is_empty()
         || raw_name.contains("..")
         || !raw_name
@@ -88,7 +114,11 @@ pub fn cache_path_for_uri(cache_dir: &Path, uri: &Uri) -> Option<PathBuf> {
         .and_then(|prefix| prefix.parse::<u64>().ok())
         .map_or_else(|| "misc".to_owned(), |id| (id / SHARD_DIVISOR).to_string());
 
-    Some(cache_dir.join(shard).join(raw_name))
+    let dir = match cache_variant_dir(path) {
+        Some(variant) => cache_dir.join(shard).join(variant),
+        None => cache_dir.join(shard),
+    };
+    Some(dir.join(raw_name))
 }
 
 fn content_type_for_path(path: &Path) -> HeaderValue {
@@ -305,6 +335,22 @@ mod tests {
         assert_eq!(
             sharded,
             Some(base.join("123").join("123456789_p0_square1200.jpg"))
+        );
+
+        let medium = parse_uri(
+            "https://i.pximg.net/c/540x540_70/img-master/img/2025/01/01/123456789_p0_master1200.jpg",
+        )
+        .and_then(|uri| cache_path_for_uri(base, &uri));
+        let large =
+            parse_uri("https://i.pximg.net/img-master/img/2025/01/01/123456789_p0_master1200.jpg")
+                .and_then(|uri| cache_path_for_uri(base, &uri));
+        let original =
+            parse_uri("https://i.pximg.net/img-original/img/2025/01/01/123456789_p0.png")
+                .and_then(|uri| cache_path_for_uri(base, &uri));
+        assert_ne!(medium, large);
+        assert_eq!(
+            original,
+            Some(base.join("123").join("original").join("123456789_p0.png"))
         );
 
         let misc = parse_uri("https://s.pximg.net/common/images/no_profile.png")
