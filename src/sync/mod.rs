@@ -296,6 +296,44 @@ fn retry_reason(error: &ApiError) -> String {
     }
 }
 
+async fn refresh_session_and_notify<A: BookmarkApi>(
+    api: &A,
+    session: &mut AuthSession,
+    progress_tx: &mpsc::UnboundedSender<SyncProgress>,
+    phase: &str,
+    trigger: &str,
+) -> Result<(), ApiError> {
+    eprintln!("[pixiview][sync] refreshing session ({trigger})");
+    let _ = progress_tx.unbounded_send(SyncProgress::Phase(phase.to_owned()));
+    let new_session = api.refresh_auth(&session.refresh_token).await?;
+    *session = new_session.clone();
+    let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
+    Ok(())
+}
+
+async fn schedule_retry_wait(
+    progress_tx: &mpsc::UnboundedSender<SyncProgress>,
+    error: &ApiError,
+    attempt: usize,
+    max_attempts: usize,
+    wait: Duration,
+) {
+    let retry_at = Instant::now()
+        .checked_add(wait)
+        .unwrap_or_else(Instant::now);
+    eprintln!(
+        "[pixiview][sync] retry {attempt}/{max_attempts} in {}s — error={error:?} ({error})",
+        wait.as_secs()
+    );
+    let _ = progress_tx.unbounded_send(SyncProgress::Retrying {
+        reason: retry_reason(error),
+        attempt,
+        max_attempts,
+        retry_at,
+    });
+    sleep_abortable(wait).await;
+}
+
 async fn run_with_auth_and_rate_limit<A, T, F, Fut>(
     api: &A,
     session: &mut AuthSession,
@@ -313,34 +351,40 @@ where
 
     loop {
         if session.needs_refresh() && !refreshed_for_call {
-            let _ = progress_tx
-                .unbounded_send(SyncProgress::Phase("Refreshing Pixiv session…".to_owned()));
-            let new_session = api.refresh_auth(&session.refresh_token).await?;
-            *session = new_session.clone();
-            let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
+            refresh_session_and_notify(
+                api,
+                session,
+                progress_tx,
+                "Refreshing Pixiv session…",
+                "access token expiring soon",
+            )
+            .await?;
             refreshed_for_call = true;
         }
 
         match request(session.access_token.clone(), session.user.id).await {
             Ok(value) => return Ok(value),
             Err(ApiError::Unauthorized) if !refreshed_for_call => {
-                let _ = progress_tx.unbounded_send(SyncProgress::Phase(
-                    "Session expired, refreshing…".to_owned(),
-                ));
-                let new_session = api.refresh_auth(&session.refresh_token).await?;
-                *session = new_session.clone();
-                let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
+                refresh_session_and_notify(
+                    api,
+                    session,
+                    progress_tx,
+                    "Session expired, refreshing…",
+                    "received Unauthorized",
+                )
+                .await?;
                 refreshed_for_call = true;
             }
             Err(error) if error.is_bad_request() && !refreshed_for_call => {
-                // Pixiv App API can return HTTP 400 for stale tokens without standard wording;
-                // proactively refresh once before falling back to backoff retries.
-                let _ = progress_tx.unbounded_send(SyncProgress::Phase(
-                    "HTTP 400, refreshing session…".to_owned(),
-                ));
-                let new_session = api.refresh_auth(&session.refresh_token).await?;
-                *session = new_session.clone();
-                let _ = progress_tx.unbounded_send(SyncProgress::SessionRefreshed(new_session));
+                let trigger = format!("received {error:?} ({error})");
+                refresh_session_and_notify(
+                    api,
+                    session,
+                    progress_tx,
+                    "HTTP 400, refreshing session…",
+                    &trigger,
+                )
+                .await?;
                 refreshed_for_call = true;
             }
             Err(error @ ApiError::RateLimited { retry_after })
@@ -351,16 +395,14 @@ where
                 let wait = retry_after
                     .unwrap_or_else(|| config.base_rate_limit_backoff.saturating_mul(multiplier))
                     .min(Duration::from_secs(60));
-                let retry_at = Instant::now()
-                    .checked_add(wait)
-                    .unwrap_or_else(Instant::now);
-                let _ = progress_tx.unbounded_send(SyncProgress::Retrying {
-                    reason: retry_reason(&error),
-                    attempt: rate_limit_attempt,
-                    max_attempts: config.max_rate_limit_retries,
-                    retry_at,
-                });
-                sleep_abortable(wait).await;
+                schedule_retry_wait(
+                    progress_tx,
+                    &error,
+                    rate_limit_attempt,
+                    config.max_rate_limit_retries,
+                    wait,
+                )
+                .await;
             }
             Err(error)
                 if error.is_bad_request() && rate_limit_attempt < config.max_rate_limit_retries =>
@@ -371,18 +413,21 @@ where
                     .base_rate_limit_backoff
                     .saturating_mul(multiplier)
                     .min(Duration::from_secs(60));
-                let retry_at = Instant::now()
-                    .checked_add(wait)
-                    .unwrap_or_else(Instant::now);
-                let _ = progress_tx.unbounded_send(SyncProgress::Retrying {
-                    reason: retry_reason(&error),
-                    attempt: rate_limit_attempt,
-                    max_attempts: config.max_rate_limit_retries,
-                    retry_at,
-                });
-                sleep_abortable(wait).await;
+                schedule_retry_wait(
+                    progress_tx,
+                    &error,
+                    rate_limit_attempt,
+                    config.max_rate_limit_retries,
+                    wait,
+                )
+                .await;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                eprintln!(
+                    "[pixiview][sync] request failed after {rate_limit_attempt} retries (refreshed={refreshed_for_call}): {error:?} ({error})"
+                );
+                return Err(error);
+            }
         }
     }
 }
@@ -392,6 +437,27 @@ struct SyncContext<'a, A: BookmarkApi> {
     store: &'a BookmarkStore,
     config: SyncConfig,
     progress_tx: &'a mpsc::UnboundedSender<SyncProgress>,
+}
+
+fn build_page_batch(
+    illusts: Vec<PixivIllust>,
+    orders: Vec<i64>,
+    restrict: BookmarkRestrict,
+    known_ids: &mut HashSet<i64>,
+) -> (Vec<UpsertBookmark>, usize) {
+    let mut page_new: usize = 0;
+    let mut batch = Vec::with_capacity(illusts.len());
+    for (illust, bookmark_order) in illusts.into_iter().zip(orders) {
+        if known_ids.insert(illust.id) {
+            page_new = page_new.saturating_add(1);
+        }
+        batch.push(illust_to_upsert(
+            illust,
+            restrict.is_private(),
+            bookmark_order,
+        ));
+    }
+    (batch, page_new)
 }
 
 async fn sync_stream<A: BookmarkApi>(
@@ -444,7 +510,13 @@ async fn sync_stream<A: BookmarkApi>(
             Ok(page) => page,
             // If a deep pagination `next_url` cursor still returns HTTP 400 after refresh
             // and backoff retries, end this stream gracefully instead of aborting sync.
-            Err(error) if next_url.is_some() && error.is_bad_request() => break,
+            Err(error) if next_url.is_some() && error.is_bad_request() => {
+                eprintln!(
+                    "[pixiview][sync] ending {} stream early after persistent HTTP 400 on cursor={next_url:?}: {error}",
+                    restrict.as_api_str()
+                );
+                break;
+            }
             Err(error) => return Err(error.to_string()),
         };
 
@@ -453,19 +525,7 @@ async fn sync_stream<A: BookmarkApi>(
         }
 
         let orders = tracker.assign_page(page.illusts.len(), page.next_url.as_deref());
-        let mut page_new: usize = 0;
-        let mut batch = Vec::with_capacity(page.illusts.len());
-
-        for (illust, bookmark_order) in page.illusts.into_iter().zip(orders) {
-            if known_ids.insert(illust.id) {
-                page_new = page_new.saturating_add(1);
-            }
-            batch.push(illust_to_upsert(
-                illust,
-                restrict.is_private(),
-                bookmark_order,
-            ));
-        }
+        let (batch, page_new) = build_page_batch(page.illusts, orders, restrict, &mut known_ids);
 
         ctx.store
             .upsert_bookmarks(&batch)
@@ -514,12 +574,11 @@ async fn sync_stream<A: BookmarkApi>(
     Ok(())
 }
 
-async fn sync_user_bookmark_tags<A: BookmarkApi>(
+async fn fetch_user_tag_names<A: BookmarkApi>(
     ctx: &SyncContext<'_, A>,
     session: &mut AuthSession,
     restrict: BookmarkRestrict,
-    totals: &SyncTotals,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let mut tag_names = Vec::new();
     let mut next_tags_url: Option<String> = None;
 
@@ -542,7 +601,13 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
         .await
         {
             Ok(page) => page,
-            Err(error) if error.is_bad_request() => break,
+            Err(error) if error.is_bad_request() => {
+                eprintln!(
+                    "[pixiview][sync] ending {} bookmark tag list early after persistent HTTP 400 (cursor={next_tags_url:?}): {error}",
+                    restrict.as_api_str()
+                );
+                break;
+            }
             Err(error) => return Err(error.to_string()),
         };
 
@@ -559,6 +624,17 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
         }
         sleep_abortable(ctx.config.page_delay).await;
     }
+
+    Ok(tag_names)
+}
+
+async fn sync_user_bookmark_tags<A: BookmarkApi>(
+    ctx: &SyncContext<'_, A>,
+    session: &mut AuthSession,
+    restrict: BookmarkRestrict,
+    totals: &SyncTotals,
+) -> Result<(), String> {
+    let tag_names = fetch_user_tag_names(ctx, session, restrict).await?;
 
     let mut assignments = Vec::with_capacity(tag_names.len());
     for tag_name in tag_names {
@@ -591,7 +667,13 @@ async fn sync_user_bookmark_tags<A: BookmarkApi>(
             .await
             {
                 Ok(page) => page,
-                Err(error) if error.is_bad_request() => break,
+                Err(error) if error.is_bad_request() => {
+                    eprintln!(
+                        "[pixiview][sync] skipping {} bookmark tag {tag_name:?} after persistent HTTP 400 (cursor={next_illust_url:?}): {error}",
+                        restrict.as_api_str()
+                    );
+                    break;
+                }
                 Err(error) => return Err(error.to_string()),
             };
 
@@ -679,6 +761,7 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
             if let Err(error) =
                 sync_stream(&ctx, &mut session, restrict, incremental, &mut totals).await
             {
+                eprintln!("[pixiview][sync] {scope} bookmarks sync failed: {error}");
                 let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
                 return;
             }
@@ -703,6 +786,7 @@ pub async fn run_bookmark_sync<A: BookmarkApi>(
             )));
             if let Err(error) = sync_user_bookmark_tags(&ctx, &mut session, restrict, &totals).await
             {
+                eprintln!("[pixiview][sync] {scope} bookmark tags sync failed: {error}");
                 let _ = progress_tx.unbounded_send(SyncProgress::Failed(error));
                 return;
             }

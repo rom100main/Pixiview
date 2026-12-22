@@ -135,6 +135,15 @@ pub fn validate_bookmark_tags_next_url(raw: &str) -> Result<Url, ApiError> {
     validate_api_next_url(raw, BOOKMARK_TAGS_PATH)
 }
 
+fn body_snippet(body: &str) -> String {
+    let trimmed = body.trim();
+    let mut snippet: String = trimmed.chars().take(500).collect();
+    if trimmed.chars().count() > 500 {
+        snippet.push('…');
+    }
+    snippet
+}
+
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
     let seconds = raw.parse::<u64>().ok()?;
@@ -313,7 +322,10 @@ impl PixivClient {
                 .form(&params)
                 .send()
                 .await
-                .map_err(|error| ApiError::from_reqwest(&error))?;
+                .map_err(|error| {
+                    eprintln!("[pixiview][oauth] POST {OAUTH_TOKEN_URL} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
             let status = response.status().as_u16();
             let retry_after = parse_retry_after(response.headers());
             let body = response
@@ -325,6 +337,12 @@ impl PixivClient {
         .await
         .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
 
+        if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][oauth] POST {OAUTH_TOKEN_URL} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
+        }
         if status == 400 || status == 401 {
             return Err(ApiError::Unauthorized);
         }
@@ -384,6 +402,8 @@ impl PixivClient {
         let runtime = shared_tokio_runtime()?;
         let client = self.http.clone();
 
+        let url_display = url.to_string();
+        let url_for_err = url_display.clone();
         let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
             let response = client
                 .get(url)
@@ -391,7 +411,10 @@ impl PixivClient {
                 .header(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"))
                 .send()
                 .await
-                .map_err(|error| ApiError::from_reqwest(&error))?;
+                .map_err(|error| {
+                    eprintln!("[pixiview][api] GET {url_for_err} transport error: {error}");
+                    ApiError::from_reqwest(&error)
+                })?;
             let status = response.status().as_u16();
             let retry_after = parse_retry_after(response.headers());
             let body = response
@@ -404,10 +427,20 @@ impl PixivClient {
         .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
 
         if !(200..300).contains(&status) {
+            eprintln!(
+                "[pixiview][api] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                body_snippet(&body)
+            );
             return Err(classify_http_error(status, retry_after, &body));
         }
 
-        serde_json::from_str(&body).map_err(|_| ApiError::Decode)
+        serde_json::from_str(&body).map_err(|error| {
+            eprintln!(
+                "[pixiview][api] GET {url_display} -> JSON decode error: {error} body={}",
+                body_snippet(&body)
+            );
+            ApiError::Decode
+        })
     }
 
     /// Fetches a single page of bookmarked illustrations for `user_id`, `restrict`, and optional
