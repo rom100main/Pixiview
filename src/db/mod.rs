@@ -1,5 +1,6 @@
 //! Local embedded Turso `SQLite` bookmark store, schema initialization, and upserts.
 mod index;
+mod index_load;
 mod queries;
 #[cfg(test)]
 #[allow(clippy::significant_drop_tightening)]
