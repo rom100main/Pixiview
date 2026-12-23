@@ -28,7 +28,7 @@ use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileState;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
 use self::pages::search::{SearchControls, SearchState};
-use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use self::sync::SyncState;
 use crate::db::{
     BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
@@ -421,10 +421,14 @@ impl WorkspaceView {
         let row_count = grid_row_count(self.browse.illust_indices.len());
         let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
 
-        if row_count != self.synced_grid_rows || tile_changed {
-            let old_end = 1_usize.saturating_add(self.synced_grid_rows);
-            self.content_scroll.splice(1..old_end, row_count);
-            self.synced_grid_rows = row_count;
+        sync_list_rows(
+            &self.content_scroll,
+            1,
+            &mut self.synced_grid_rows,
+            row_count,
+            tile_changed,
+        );
+        if tile_changed {
             self.last_tile_px = tile_px;
         }
     }

@@ -1,5 +1,8 @@
-//! Pure 6-wide illustration grid projection and responsive square tile sizing.
+//! Pure 6-wide illustration grid projection, responsive square tile sizing,
+//! and incremental `ListState` row splicing.
 use std::ops::Range;
+
+use gpui_kit::ListState;
 
 /// Fixed number of illustration cards per row.
 pub const GRID_COLUMNS: usize = 6;
@@ -32,9 +35,57 @@ pub fn compute_tile_px(available_width_px: f32, gap_px: f32) -> f32 {
     (usable / 6.0).max(MIN_TILE_PX)
 }
 
+/// Computes the minimal `(range, count)` splice on a [`ListState`] with `header_items`
+/// leading fixed items followed by dynamic rows.
+///
+/// - `force_replace == true`: replaces `header_items..(header_items + old_rows)` with `new_rows`
+///   (used when row heights change on viewport resize).
+/// - `new_rows > old_rows`: appends strictly at `old_end..old_end` so GPUI preserves the current
+///   scroll offset and all previously measured item heights.
+/// - `new_rows < old_rows`: trims strictly from the tail `new_end..old_end`.
+#[must_use]
+pub const fn plan_list_splice(
+    header_items: usize,
+    old_rows: usize,
+    new_rows: usize,
+    force_replace: bool,
+) -> Option<(Range<usize>, usize)> {
+    if !force_replace && new_rows == old_rows {
+        return None;
+    }
+    let old_end = header_items.saturating_add(old_rows);
+    if force_replace {
+        Some((header_items..old_end, new_rows))
+    } else if new_rows > old_rows {
+        Some((old_end..old_end, new_rows.saturating_sub(old_rows)))
+    } else {
+        let new_end = header_items.saturating_add(new_rows);
+        Some((new_end..old_end, 0))
+    }
+}
+
+/// Applies [`plan_list_splice`] to `scroll` and updates `synced_rows`.
+pub fn sync_list_rows(
+    scroll: &ListState,
+    header_items: usize,
+    synced_rows: &mut usize,
+    new_rows: usize,
+    force_replace: bool,
+) {
+    if let Some((range, count)) =
+        plan_list_splice(header_items, *synced_rows, new_rows, force_replace)
+    {
+        scroll.splice(range, count);
+        *synced_rows = new_rows;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GRID_COLUMNS, GRID_GAP_PX, compute_tile_px, grid_row_count, row_slice_range};
+    use super::{
+        GRID_COLUMNS, GRID_GAP_PX, compute_tile_px, grid_row_count, plan_list_splice,
+        row_slice_range,
+    };
 
     #[test]
     fn computes_six_wide_row_counts_and_ranges() {
@@ -61,5 +112,19 @@ mod tests {
         assert!((compute_tile_px(1263.0, GRID_GAP_PX) - 200.5).abs() < f32::EPSILON);
         // Narrow viewport clamps to minimum tile size
         assert!((compute_tile_px(100.0, GRID_GAP_PX) - 72.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn list_splice_appends_and_trims_only_at_tail_unless_forced() {
+        // Unchanged without resize => no-op
+        assert_eq!(plan_list_splice(1, 5, 5, false), None);
+        // Append 5 new rows after 1 header + 5 existing rows => insert strictly at tail 6..6
+        assert_eq!(plan_list_splice(1, 5, 10, false), Some((6..6, 5)));
+        // Shrink from 10 to 3 => trim strictly tail 4..11
+        assert_eq!(plan_list_splice(1, 10, 3, false), Some((4..11, 0)));
+        // Headerless list append
+        assert_eq!(plan_list_splice(0, 10, 25, false), Some((10..10, 15)));
+        // Forced replace on width resize => replace all dynamic rows 1..6
+        assert_eq!(plan_list_splice(1, 5, 5, true), Some((1..6, 5)));
     }
 }

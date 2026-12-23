@@ -12,6 +12,7 @@ use crate::pixiv::{
 use crate::ui::components::artist_row::artist_row_tile_px;
 use crate::ui::components::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
 use crate::ui::pages::search::LoadStatus;
+use crate::ui::projection::sync_list_rows;
 use crate::ui::{Generation, WorkspaceView};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,10 +115,14 @@ impl ArtistProfileState {
         let sim_rows = self.similar.len();
         let artist_tile = artist_row_tile_px(available_width);
         let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
-        if sim_rows != self.synced_similar_rows || artist_tile_changed {
-            let old_end = 1_usize.saturating_add(self.synced_similar_rows);
-            self.similar_scroll.splice(1..old_end, sim_rows);
-            self.synced_similar_rows = sim_rows;
+        sync_list_rows(
+            &self.similar_scroll,
+            1,
+            &mut self.synced_similar_rows,
+            sim_rows,
+            artist_tile_changed,
+        );
+        if artist_tile_changed {
             self.last_artist_tile_px = artist_tile;
         }
     }
@@ -142,6 +147,13 @@ impl ArtistProfileState {
         self.similar_status = LoadStatus::Idle;
         self.similar_loaded = false;
         self.similar_error = None;
+        sync_list_rows(
+            &self.similar_scroll,
+            1,
+            &mut self.synced_similar_rows,
+            0,
+            false,
+        );
     }
 
     fn append_similar_page(&mut self, page: UserPreviewsPage, load_more: bool) {
@@ -400,6 +412,13 @@ impl WorkspaceView {
             self.artist.similar_next_url = None;
             self.artist.similar_status = LoadStatus::Loading;
             self.artist.similar_error = None;
+            sync_list_rows(
+                &self.artist.similar_scroll,
+                1,
+                &mut self.artist.synced_similar_rows,
+                0,
+                false,
+            );
             self.artist.similar_scroll.scroll_to(ListOffset::default());
             (self.artist.similar_generation.bump(), None)
         };

@@ -18,6 +18,7 @@ use crate::ui::components::remote_feed::fetch_with_session_refresh;
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
 use crate::ui::pages::search::{LoadStatus, SearchTab};
+use crate::ui::projection::sync_list_rows;
 use crate::ui::{Generation, WorkspaceView};
 
 /// Lightweight artwork thumbnail entry captured from the source list where an illustration
@@ -163,26 +164,34 @@ impl IllustDetailState {
         let clamped_width = viewer_width.max(200.0);
         let img_count = self.page_urls.len();
         let width_changed = (clamped_width - self.last_viewer_width).abs() >= 1.0;
-        if img_count != self.synced_image_count || width_changed {
-            self.images_scroll
-                .splice(0..self.synced_image_count, img_count);
-            self.synced_image_count = img_count;
+        sync_list_rows(
+            &self.images_scroll,
+            0,
+            &mut self.synced_image_count,
+            img_count,
+            width_changed,
+        );
+        if width_changed {
             self.last_viewer_width = clamped_width;
         }
 
         let related_rows = self.related.len().div_ceil(2);
-        if related_rows != self.synced_related_rows {
-            let old_end = 1_usize.saturating_add(self.synced_related_rows);
-            self.metadata_scroll.splice(1..old_end, related_rows);
-            self.synced_related_rows = related_rows;
-        }
+        sync_list_rows(
+            &self.metadata_scroll,
+            1,
+            &mut self.synced_related_rows,
+            related_rows,
+            false,
+        );
 
         let comment_count = self.comments.len();
-        if comment_count != self.synced_comment_count {
-            self.comments_scroll
-                .splice(0..self.synced_comment_count, comment_count);
-            self.synced_comment_count = comment_count;
-        }
+        sync_list_rows(
+            &self.comments_scroll,
+            0,
+            &mut self.synced_comment_count,
+            comment_count,
+            false,
+        );
     }
 
     pub fn clear(&mut self) {
@@ -209,6 +218,27 @@ impl IllustDetailState {
         self.detail_status = LoadStatus::Idle;
         self.error = None;
         self.lightbox.close();
+        sync_list_rows(
+            &self.images_scroll,
+            0,
+            &mut self.synced_image_count,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.metadata_scroll,
+            1,
+            &mut self.synced_related_rows,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.comments_scroll,
+            0,
+            &mut self.synced_comment_count,
+            0,
+            false,
+        );
     }
 
     pub fn append_comments(&mut self, page: CommentsPage, load_more: bool) {
@@ -400,6 +430,27 @@ impl WorkspaceView {
         self.detail.detail_status = LoadStatus::Loading;
         self.detail.error = None;
         self.detail.lightbox.close();
+        sync_list_rows(
+            &self.detail.images_scroll,
+            0,
+            &mut self.detail.synced_image_count,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.detail.metadata_scroll,
+            1,
+            &mut self.detail.synced_related_rows,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.detail.comments_scroll,
+            0,
+            &mut self.detail.synced_comment_count,
+            0,
+            false,
+        );
         self.detail.images_scroll.scroll_to(ListOffset::default());
         self.detail.metadata_scroll.scroll_to(ListOffset::default());
         self.detail.comments_scroll.scroll_to(ListOffset::default());

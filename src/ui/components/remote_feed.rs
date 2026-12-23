@@ -11,7 +11,7 @@ use crate::pixiv::{
     AccessToken, ApiError, AuthSession, BookmarkPage, FollowRestrict, PixivClient, PixivIllust,
     RankingMode,
 };
-use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use crate::ui::{Generation, WorkspaceView};
 
 /// Paginated list state for any remote 6-wide Pixiv illustration grid.
@@ -52,10 +52,14 @@ impl RemoteFeedState {
         let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
         let row_count = grid_row_count(self.illusts.len());
         let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
-        if row_count != self.synced_rows || tile_changed {
-            let old_end = 1_usize.saturating_add(self.synced_rows);
-            self.scroll.splice(1..old_end, row_count);
-            self.synced_rows = row_count;
+        sync_list_rows(
+            &self.scroll,
+            1,
+            &mut self.synced_rows,
+            row_count,
+            tile_changed,
+        );
+        if tile_changed {
             self.last_tile_px = tile_px;
         }
     }
@@ -66,6 +70,7 @@ impl RemoteFeedState {
         self.loading = true;
         self.loading_more = false;
         self.error = None;
+        sync_list_rows(&self.scroll, 1, &mut self.synced_rows, 0, false);
         self.scroll.scroll_to(ListOffset::default());
         self.generation.bump()
     }
@@ -99,6 +104,7 @@ impl RemoteFeedState {
         self.loading_more = false;
         self.loaded_once = false;
         self.error = None;
+        sync_list_rows(&self.scroll, 1, &mut self.synced_rows, 0, false);
     }
 }
 

@@ -16,7 +16,7 @@ use crate::pixiv::{
 };
 use crate::ui::components::artist_row::artist_row_tile_px;
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
-use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use crate::ui::{Generation, WorkspaceView};
 
 const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -157,20 +157,28 @@ impl SearchState {
         let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
         let row_count = grid_row_count(self.visible_illusts.len());
         let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
-        if row_count != self.synced_illust_rows || tile_changed {
-            let old_end = 1_usize.saturating_add(self.synced_illust_rows);
-            self.illusts_scroll.splice(1..old_end, row_count);
-            self.synced_illust_rows = row_count;
+        sync_list_rows(
+            &self.illusts_scroll,
+            1,
+            &mut self.synced_illust_rows,
+            row_count,
+            tile_changed,
+        );
+        if tile_changed {
             self.last_tile_px = tile_px;
         }
 
         let user_rows = self.users.len();
         let artist_tile = artist_row_tile_px(available_width);
         let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
-        if user_rows != self.synced_user_rows || artist_tile_changed {
-            let old_end = 1_usize.saturating_add(self.synced_user_rows);
-            self.users_scroll.splice(1..old_end, user_rows);
-            self.synced_user_rows = user_rows;
+        sync_list_rows(
+            &self.users_scroll,
+            1,
+            &mut self.synced_user_rows,
+            user_rows,
+            artist_tile_changed,
+        );
+        if artist_tile_changed {
             self.last_artist_tile_px = artist_tile;
         }
     }
@@ -200,6 +208,14 @@ impl SearchState {
         self.autocomplete = Arc::from([]);
         self.autocomplete_open = false;
         self.followed_overrides.clear();
+        sync_list_rows(
+            &self.illusts_scroll,
+            1,
+            &mut self.synced_illust_rows,
+            0,
+            false,
+        );
+        sync_list_rows(&self.users_scroll, 1, &mut self.synced_user_rows, 0, false);
     }
 }
 
@@ -424,6 +440,13 @@ impl WorkspaceView {
             self.search.illusts_next_url = None;
             self.search.illusts_status = LoadStatus::Loading;
             self.search.illusts_error = None;
+            sync_list_rows(
+                &self.search.illusts_scroll,
+                1,
+                &mut self.search.synced_illust_rows,
+                0,
+                false,
+            );
             self.search.illusts_scroll.scroll_to(ListOffset::default());
             (self.search.illusts_generation.bump(), None)
         };
@@ -505,6 +528,13 @@ impl WorkspaceView {
             self.search.users_next_url = None;
             self.search.users_status = LoadStatus::Loading;
             self.search.users_error = None;
+            sync_list_rows(
+                &self.search.users_scroll,
+                1,
+                &mut self.search.synced_user_rows,
+                0,
+                false,
+            );
             self.search.users_scroll.scroll_to(ListOffset::default());
             (self.search.users_generation.bump(), None)
         };
