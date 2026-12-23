@@ -178,23 +178,28 @@ impl WorkspaceView {
             .child(
                 v_flex()
                     .w_full()
-                    .gap_1p5()
+                    .gap_1()
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_1()
-                            .child(self.render_sync_status_line(cx))
-                            .child(self.render_toolbar(cx)),
+                            .gap_1p5()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(self.render_sync_status_line(cx))
+                                    .child(self.render_toolbar(cx)),
+                            )
+                            .child(self.render_filter_checkboxes(cx)),
                     )
-                    .child(self.render_filter_checkboxes(cx)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(self.render_tag_panel(cx)))
-                    .child(div().flex_1().min_w_0().child(self.render_artist_panel(cx))),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap_3()
+                            .child(div().flex_1().min_w_0().child(self.render_tag_panel(cx)))
+                            .child(div().flex_1().min_w_0().child(self.render_artist_panel(cx))),
+                    ),
             )
             .when_some(
                 self.render_empty_bookmarks_section(cx),
