@@ -309,32 +309,61 @@ impl WorkspaceView {
         generation: Generation,
         cx: &Context<Self>,
     ) {
+        const MAX_NEIGHBOR_PAGES: usize = 5;
+
         let Some(session) = self.auth.session.clone() else {
             return;
         };
         let client = self.client.clone();
         self.detail.works_task = Some(cx.spawn(async move |this, cx| {
-            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
-                let client = client.clone();
-                async move {
-                    client
-                        .user_illusts_page(&token, artist_id, work_type, None)
-                        .await
-                }
-            })
-            .await;
+            let mut active_session = session;
+            let mut refreshed_session = None;
+            let mut collected: Vec<PixivIllust> = Vec::new();
+            let mut next_url: Option<String> = None;
 
-            let _ = this.update(cx, |this, cx| {
+            for _ in 0..MAX_NEIGHBOR_PAGES {
+                let cursor = next_url.clone();
+                let (result, refreshed) =
+                    fetch_with_session_refresh(&client, active_session.clone(), |token| {
+                        let client = client.clone();
+                        let cursor = cursor.clone();
+                        async move {
+                            client
+                                .user_illusts_page(&token, artist_id, work_type, cursor.as_deref())
+                                .await
+                        }
+                    })
+                    .await;
                 if let Some(fresh) = refreshed {
+                    active_session = fresh.clone();
+                    refreshed_session = Some(fresh);
+                }
+                let Ok(page) = result else {
+                    break;
+                };
+                collected.extend(page.illusts);
+                next_url = page.next_url.filter(|u| !u.trim().is_empty());
+
+                if let Some(pos) = collected.iter().position(|w| w.id == current_id)
+                    && (pos.saturating_add(1) < collected.len() || next_url.is_none())
+                {
+                    break;
+                }
+                if next_url.is_none() {
+                    break;
+                }
+            }
+
+            let neighbors = select_artist_neighbors(&collected, current_id);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(fresh) = refreshed_session {
                     this.persist_refreshed_session(fresh);
                 }
                 if this.detail.generation != generation {
                     return;
                 }
-                if let Ok(page) = result {
-                    this.detail.neighbors = select_artist_neighbors(&page.illusts, current_id);
-                    cx.notify();
-                }
+                this.detail.neighbors = neighbors;
+                cx.notify();
             });
         }));
     }

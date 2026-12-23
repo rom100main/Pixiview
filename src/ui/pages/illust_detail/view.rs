@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, list, px, rems,
+    StatefulInteractiveElement, Styled, StyledImage, black, div, img, list, px, rems,
 };
 
 use super::{DetailRightPaneMode, LikeStatus};
@@ -357,7 +357,7 @@ impl WorkspaceView {
     }
 
     fn render_neighbor_slot(
-        slot_label: &'static str,
+        slot_id: &'static str,
         work: Option<&PixivIllust>,
         is_current: bool,
         cx: &Context<Self>,
@@ -366,6 +366,7 @@ impl WorkspaceView {
             return div().flex_1().min_w_0().into_any_element();
         };
         let target_id = item.id;
+        let radius = cx.theme().radius;
         let thumb = if item.image_urls.square_medium.is_empty() {
             item.image_urls.medium.clone()
         } else {
@@ -374,13 +375,14 @@ impl WorkspaceView {
 
         let mut tile = div()
             .id(SharedString::from(format!(
-                "neighbor-{slot_label}-{target_id}"
+                "neighbor-{slot_id}-{target_id}"
             )))
             .flex_1()
             .min_w_0()
-            .h(px(92.))
+            .h(px(96.))
+            .flex_shrink_0()
             .relative()
-            .rounded(cx.theme().radius)
+            .rounded(radius)
             .overflow_hidden()
             .bg(cx.theme().muted)
             .border_2()
@@ -391,25 +393,16 @@ impl WorkspaceView {
             })
             .child(
                 img(SharedString::from(thumb))
-                    .size_full()
-                    .rounded(cx.theme().radius)
-                    .object_fit(ObjectFit::Cover),
-            )
-            .child(
-                div()
                     .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .px_1p5()
-                    .py_0p5()
-                    .bg(cx.theme().background.opacity(0.75))
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .child(slot_label),
+                    .inset_0()
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
             );
 
-        if !is_current {
+        if is_current {
+            tile = tile.child(div().absolute().inset_0().bg(black().opacity(0.5)));
+        } else {
             tile = tile
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -427,6 +420,7 @@ impl WorkspaceView {
         Some(
             v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .gap_1p5()
                 .child(
                     div()
@@ -440,19 +434,19 @@ impl WorkspaceView {
                         .w_full()
                         .gap_2()
                         .child(Self::render_neighbor_slot(
-                            "Prev",
+                            "prev",
                             n.previous.as_ref(),
                             false,
                             cx,
                         ))
                         .child(Self::render_neighbor_slot(
-                            "Current",
+                            "current",
                             n.current.as_ref(),
                             true,
                             cx,
                         ))
                         .child(Self::render_neighbor_slot(
-                            "Next",
+                            "next",
                             n.next.as_ref(),
                             false,
                             cx,
@@ -547,14 +541,7 @@ impl WorkspaceView {
     fn render_detail_metadata_pane(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let caption = clean_pixiv_html(&illust.caption);
         let mut col = v_flex()
-            .id("detail-metadata-scroll")
-            .w(px(DETAIL_RIGHT_PANEL_PX))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .w_full()
             .p_4()
             .gap_3()
             .child(self.render_detail_action_bar(illust, cx))
@@ -598,8 +585,20 @@ impl WorkspaceView {
         if let Some(strip) = self.render_artist_neighbors_strip(cx) {
             col = col.child(strip);
         }
-        col.child(self.render_comments_preview(cx))
-            .child(self.render_related_illusts_section(cx))
+        col = col
+            .child(self.render_comments_preview(cx))
+            .child(self.render_related_illusts_section(cx));
+
+        div()
+            .id("detail-metadata-scroll")
+            .w(px(DETAIL_RIGHT_PANEL_PX))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(col)
             .into_any_element()
     }
 
