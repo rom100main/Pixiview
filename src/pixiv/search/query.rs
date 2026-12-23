@@ -113,13 +113,13 @@ impl SearchDateRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchAgeRating {
     #[default]
-    All,
     Safe,
+    All,
     R18,
 }
 
 impl SearchAgeRating {
-    pub const ALL: &'static [Self] = &[Self::All, Self::Safe, Self::R18];
+    pub const ALL: &'static [Self] = &[Self::Safe, Self::All, Self::R18];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -506,6 +506,8 @@ mod tests {
 
     #[test]
     fn filters_work_types_and_age_ratings() {
+        assert_eq!(SearchIllustQuery::default().rating, SearchAgeRating::Safe);
+
         let safe_illust = sample_illust("illust", 0);
         let r18_manga = sample_illust("manga", 1);
         let safe_ugoira = sample_illust("ugoira", 0);

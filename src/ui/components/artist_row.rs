@@ -29,7 +29,7 @@ pub const fn artist_row_tile_px(available_width: f32) -> f32 {
     // Inner card width: available_width - card padding (32px) - avatar (76px) - info col (172px) - gaps (56px)
     let remaining = available_width - 32.0 - ARTIST_AVATAR_PX - ARTIST_INFO_WIDTH_PX - 56.0;
     let raw = remaining / 3.0;
-    raw.clamp(104.0, 188.0)
+    raw.clamp(96.0, 136.0)
 }
 
 fn render_profile_avatar(
@@ -213,6 +213,8 @@ pub fn render_artist_row(
         );
     }
 
+    let card_height_px = tile_px + 32.0;
+
     div()
         .w_full()
         .px_4()
@@ -220,6 +222,7 @@ pub fn render_artist_row(
         .child(
             h_flex()
                 .w_full()
+                .h(px(card_height_px))
                 .p_4()
                 .gap_4()
                 .items_center()
