@@ -168,8 +168,8 @@ impl WorkspaceView {
                 } else {
                     "Saved".to_owned()
                 },
-                "Saved to Downloads (click to save again)".to_owned(),
-                false,
+                "Saved to Downloads".to_owned(),
+                true,
                 true,
             ),
         };

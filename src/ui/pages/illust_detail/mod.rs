@@ -691,7 +691,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn save_current_illust(&mut self, cx: &mut Context<Self>) {
-        if self.detail.save_status == SaveStatus::Saving {
+        if !matches!(self.detail.save_status, SaveStatus::Idle) {
             return;
         }
         let Some(illust_id) = self.detail.illust_id else {

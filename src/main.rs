@@ -25,6 +25,7 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         Compass,
+        Download,
         ExternalLink,
         Eye,
         Globe,
