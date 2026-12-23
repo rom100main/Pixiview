@@ -6228,10 +6228,11 @@ dependencies = [
 
 [[package]]
 name = "pixiview"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "dirs 7.0.0",
+ "embed-resource",
  "futures",
  "getrandom 0.4.4",
  "gpui-kit",
