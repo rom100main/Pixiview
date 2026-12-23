@@ -1,0 +1,69 @@
+# Canonical inventory of non-Cargo assets embedded in or distributed with Pixiview.
+# The asset sections of THIRD-PARTY-NOTICES.md are derived from assets/licenses.toml,
+# which is validated by scripts/licenses/check_assets.py.
+#
+# Field notes:
+#   paths         repo-relative file/glob patterns covered by this entry
+#   source        upstream URL, or "first-party" for original Pixiview assets
+#   revision      immutable upstream license-evidence identifier where available
+#   license       SPDX expression from deny.toml [licenses].allow
+#   license_file  path to the retained, exact license text
+#   distribution  "embedded" (compiled into the binary)
+#                 or "packaged" (installed beside it)
+#                 or "dependency" (arrives via a Rust dependency)
+
+# --- First-party assets
+
+[[asset]]
+id = "pixiview-app-icons"
+kind = "artwork"
+name = "Pixiview application icon"
+author = "rom100main"
+copyright = "Copyright (c) 2026 rom100main"
+source = "first-party"
+revision = "first-party"
+license = "MIT"
+license_file = "LICENSE"
+distribution = "packaged"
+paths = [
+    "packaging/icons/**",
+]
+
+# --- Assets arriving via Rust dependencies
+
+[[asset]]
+id = "gpui-kit-assets"
+kind = "dependency"
+name = "gpui-kit-assets"
+author = "Longbridge"
+copyright = "Copyright 2024 - 2026 Longbridge"
+source = "https://github.com/longbridge/gpui-kit"
+revision = "v1.1.0"
+license = "Apache-2.0"
+license_file = "assets/licenses/texts/gpui-kit-assets-LICENSE.txt"
+license_evidence = "https://raw.githubusercontent.com/longbridge/gpui-kit/v1.1.0/LICENSE-APACHE"
+distribution = "dependency"
+
+[[asset]]
+id = "lucide"
+kind = "dependency"
+name = "Lucide icons"
+author = "Lucide Icons and Contributors"
+copyright = "Copyright (c) Lucide Icons and Contributors"
+source = "https://github.com/lucide-icons/lucide"
+revision = "see gpui-kit-assets v1.1.0"
+license = "ISC"
+license_file = "assets/licenses/texts/Lucide-LICENSE.txt"
+distribution = "dependency"
+
+[[asset]]
+id = "feather"
+kind = "dependency"
+name = "Feather icons (Lucide-derived subset)"
+author = "Cole Bemis"
+copyright = "Copyright (c) 2013-present Cole Bemis"
+source = "https://github.com/feathericons/feather"
+revision = "see gpui-kit-assets v1.1.0"
+license = "MIT"
+license_file = "assets/licenses/texts/Lucide-LICENSE.txt"
+distribution = "dependency"
