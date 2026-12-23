@@ -1,5 +1,6 @@
 //! Illustration Detail page state, parallel metadata/works/comments loaders, and Like action.
 mod comments;
+mod lightbox;
 mod view;
 
 use std::collections::HashSet;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
+use self::lightbox::LightboxState;
 use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
     ArtistNeighbors, CommentsPage, IllustComment, PixivIllust, UserWorkType,
@@ -54,6 +56,7 @@ pub struct IllustDetailState {
     pub last_viewer_width: f32,
     pub comments_scroll: ListState,
     pub synced_comment_count: usize,
+    pub lightbox: LightboxState,
 }
 
 impl Default for IllustDetailState {
@@ -82,6 +85,7 @@ impl Default for IllustDetailState {
             last_viewer_width: 560.0,
             comments_scroll: ListState::new(0, ListAlignment::Top, px(240.)),
             synced_comment_count: 0,
+            lightbox: LightboxState::default(),
         }
     }
 }
@@ -128,6 +132,7 @@ impl IllustDetailState {
         self.like_status = LikeStatus::Idle;
         self.detail_status = LoadStatus::Idle;
         self.error = None;
+        self.lightbox.close();
     }
 
     pub fn append_comments(&mut self, page: CommentsPage, load_more: bool) {
@@ -149,6 +154,10 @@ impl IllustDetailState {
 
 impl WorkspaceView {
     pub(in crate::ui) fn sync_detail_lists(&mut self, window: &Window) {
+        let viewport = window.viewport_size();
+        self.detail
+            .lightbox
+            .sync_viewport(f32::from(viewport.width), f32::from(viewport.height));
         let viewer_width =
             (Self::central_available_width(window) - DETAIL_RIGHT_PANEL_PX).max(200.0);
         self.detail.sync_lists(viewer_width);
@@ -187,6 +196,7 @@ impl WorkspaceView {
         self.detail.right_mode = DetailRightPaneMode::Metadata;
         self.detail.detail_status = LoadStatus::Loading;
         self.detail.error = None;
+        self.detail.lightbox.close();
         self.detail.images_scroll.scroll_to(ListOffset::default());
         self.detail.comments_scroll.scroll_to(ListOffset::default());
         cx.notify();

@@ -82,10 +82,15 @@ impl WorkspaceView {
                             .gap_1p5()
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("detail-page-{index}")))
                                     .relative()
                                     .w(px(viewer_w))
                                     .rounded(radius)
                                     .overflow_hidden()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_detail_lightbox(index, window, cx);
+                                    }))
                                     .child(
                                         // Use explicit absolute pixel width with Auto height so GPUI
                                         // computes the exact aspect-ratio height instead of using the

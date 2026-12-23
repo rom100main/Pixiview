@@ -479,5 +479,8 @@ impl Render for WorkspaceView {
             .when_some(self.render_autocomplete_overlay(cx), |root, overlay| {
                 root.child(overlay)
             })
+            .when_some(self.render_illust_lightbox(cx), |root, lightbox| {
+                root.child(lightbox)
+            })
     }
 }

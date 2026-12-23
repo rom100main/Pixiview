@@ -17,8 +17,8 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, ListAlignment, ListOffset, ListState,
-    Subscription, Task, UniformListScrollHandle, Window, px,
+    AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListOffset,
+    ListState, Subscription, Task, UniformListScrollHandle, Window, px,
 };
 
 use self::auth::AuthState;
@@ -128,6 +128,7 @@ pub struct WorkspaceView {
     following_scroll: UniformListScrollHandle,
     tag_list_scroll: UniformListScrollHandle,
     content_scroll: ListState,
+    lightbox_focus: FocusHandle,
     synced_grid_rows: usize,
     last_tile_px: f32,
     _subscriptions: Vec<Subscription>,
@@ -188,6 +189,7 @@ impl WorkspaceView {
             following_scroll: UniformListScrollHandle::new(),
             tag_list_scroll: UniformListScrollHandle::new(),
             content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
+            lightbox_focus: cx.focus_handle(),
             synced_grid_rows: 0,
             last_tile_px: 150.0,
             _subscriptions: subscriptions,
@@ -214,6 +216,7 @@ impl WorkspaceView {
 
     pub(super) fn on_page_entered(&mut self, cx: &mut Context<Self>) {
         self.dismiss_autocomplete(cx);
+        self.close_detail_lightbox(cx);
         match self.nav.page {
             Page::Home => self.ensure_feed_loaded(FeedKind::Home, cx),
             Page::Rankings => self.ensure_feed_loaded(FeedKind::Rankings, cx),

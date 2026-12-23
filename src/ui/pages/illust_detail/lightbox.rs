@@ -1,0 +1,560 @@
+//! Fullscreen illustration lightbox overlay with keyboard/arrow page navigation
+//! and `Cmd`/`Ctrl` `+`/`-`/`0` zoom controls.
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Disableable, StyledExt};
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    spinner::Spinner,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, black,
+    div, img, point, px,
+};
+
+use crate::ui::WorkspaceView;
+
+pub const LIGHTBOX_ZOOM_MIN_PCT: u16 = 50;
+pub const LIGHTBOX_ZOOM_MAX_PCT: u16 = 400;
+pub const LIGHTBOX_ZOOM_DEFAULT_PCT: u16 = 100;
+pub const LIGHTBOX_ZOOM_STEP_PCT: u16 = 25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LightboxAction {
+    Close,
+    PrevPage,
+    NextPage,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+}
+
+#[must_use]
+pub(super) fn classify_lightbox_key(
+    key: &str,
+    key_char: Option<&str>,
+    accel: bool,
+) -> Option<LightboxAction> {
+    if key == "escape" {
+        return Some(LightboxAction::Close);
+    }
+    if accel {
+        if matches!(key, "+" | "=") || matches!(key_char, Some("+" | "=")) {
+            return Some(LightboxAction::ZoomIn);
+        }
+        if matches!(key, "-" | "_") || matches!(key_char, Some("-" | "_")) {
+            return Some(LightboxAction::ZoomOut);
+        }
+        if key == "0" || key_char == Some("0") {
+            return Some(LightboxAction::ResetZoom);
+        }
+        return None;
+    }
+    match key {
+        "left" | "up" => Some(LightboxAction::PrevPage),
+        "right" | "down" => Some(LightboxAction::NextPage),
+        _ => None,
+    }
+}
+
+pub struct LightboxState {
+    pub page_index: Option<usize>,
+    pub zoom_pct: u16,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub scroll: ScrollHandle,
+}
+
+impl Default for LightboxState {
+    fn default() -> Self {
+        Self {
+            page_index: None,
+            zoom_pct: LIGHTBOX_ZOOM_DEFAULT_PCT,
+            viewport_width: 1200.0,
+            viewport_height: 800.0,
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+impl LightboxState {
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.page_index.is_some()
+    }
+
+    pub fn open(&mut self, index: usize, total_pages: usize) {
+        if total_pages == 0 {
+            return;
+        }
+        self.page_index = Some(index.min(total_pages.saturating_sub(1)));
+        self.zoom_pct = LIGHTBOX_ZOOM_DEFAULT_PCT;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    pub fn close(&mut self) {
+        self.page_index = None;
+        self.zoom_pct = LIGHTBOX_ZOOM_DEFAULT_PCT;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    pub const fn sync_viewport(&mut self, width: f32, height: f32) {
+        self.viewport_width = width.max(320.0);
+        self.viewport_height = height.max(240.0);
+    }
+
+    pub fn step_page(&mut self, delta: isize, total_pages: usize) -> bool {
+        let Some(current) = self.page_index else {
+            return false;
+        };
+        let Some(last) = total_pages.checked_sub(1) else {
+            return false;
+        };
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            current.saturating_add(delta.unsigned_abs()).min(last)
+        };
+        if next == current {
+            return false;
+        }
+        self.page_index = Some(next);
+        self.zoom_pct = LIGHTBOX_ZOOM_DEFAULT_PCT;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        true
+    }
+
+    pub fn zoom_in(&mut self) -> bool {
+        let next = self
+            .zoom_pct
+            .saturating_add(LIGHTBOX_ZOOM_STEP_PCT)
+            .min(LIGHTBOX_ZOOM_MAX_PCT);
+        if next == self.zoom_pct {
+            return false;
+        }
+        self.zoom_pct = next;
+        true
+    }
+
+    pub fn zoom_out(&mut self) -> bool {
+        let next = self
+            .zoom_pct
+            .saturating_sub(LIGHTBOX_ZOOM_STEP_PCT)
+            .max(LIGHTBOX_ZOOM_MIN_PCT);
+        if next == self.zoom_pct {
+            return false;
+        }
+        self.zoom_pct = next;
+        true
+    }
+
+    pub fn reset_zoom(&mut self) -> bool {
+        if self.zoom_pct == LIGHTBOX_ZOOM_DEFAULT_PCT {
+            return false;
+        }
+        self.zoom_pct = LIGHTBOX_ZOOM_DEFAULT_PCT;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        true
+    }
+
+    #[must_use]
+    pub fn image_box_size(&self) -> (f32, f32) {
+        let fit_w = (self.viewport_width - 128.0).max(200.0);
+        let fit_h = (self.viewport_height - 96.0).max(200.0);
+        let scale = f32::from(self.zoom_pct) / 100.0;
+        (fit_w * scale, fit_h * scale)
+    }
+}
+
+impl WorkspaceView {
+    pub(super) fn open_detail_lightbox(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.detail.page_urls.len();
+        if total == 0 {
+            return;
+        }
+        self.detail.lightbox.open(index, total);
+        window.focus(&self.lightbox_focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_detail_lightbox(&mut self, cx: &mut Context<Self>) {
+        if self.detail.lightbox.is_open() {
+            self.detail.lightbox.close();
+            cx.notify();
+        }
+    }
+
+    fn apply_lightbox_action(
+        &mut self,
+        action: LightboxAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.detail.page_urls.len();
+        let changed = match action {
+            LightboxAction::Close => {
+                self.close_detail_lightbox(cx);
+                return;
+            }
+            LightboxAction::PrevPage => self.detail.lightbox.step_page(-1, total),
+            LightboxAction::NextPage => self.detail.lightbox.step_page(1, total),
+            LightboxAction::ZoomIn => self.detail.lightbox.zoom_in(),
+            LightboxAction::ZoomOut => self.detail.lightbox.zoom_out(),
+            LightboxAction::ResetZoom => self.detail.lightbox.reset_zoom(),
+        };
+        window.focus(&self.lightbox_focus, cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn on_lightbox_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let accel = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+        if let Some(action) = classify_lightbox_key(
+            event.keystroke.key.as_str(),
+            event.keystroke.key_char.as_deref(),
+            accel,
+        ) {
+            cx.stop_propagation();
+            self.apply_lightbox_action(action, window, cx);
+        }
+    }
+
+    fn render_lightbox_toolbar(
+        &self,
+        index: usize,
+        total: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let zoom_pct = self.detail.lightbox.zoom_pct;
+        let radius = cx.theme().radius;
+
+        let controls = h_flex()
+            .id("lightbox-toolbar-controls")
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded(radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background.opacity(0.88))
+            .shadow_md()
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                Button::new("lightbox-zoom-out")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Minus)
+                    .disabled(zoom_pct <= LIGHTBOX_ZOOM_MIN_PCT)
+                    .tooltip("Zoom out (Cmd/Ctrl -)")
+                    .accessibility_label("Zoom out")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.apply_lightbox_action(LightboxAction::ZoomOut, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("lightbox-zoom-reset")
+                    .ghost()
+                    .xsmall()
+                    .label(format!("{zoom_pct}%"))
+                    .tooltip("Reset zoom (Cmd/Ctrl 0)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.apply_lightbox_action(LightboxAction::ResetZoom, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("lightbox-zoom-in")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .disabled(zoom_pct >= LIGHTBOX_ZOOM_MAX_PCT)
+                    .tooltip("Zoom in (Cmd/Ctrl +)")
+                    .accessibility_label("Zoom in")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.apply_lightbox_action(LightboxAction::ZoomIn, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("lightbox-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip("Close (Esc)")
+                    .accessibility_label("Close fullscreen")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_detail_lightbox(cx);
+                    })),
+            );
+
+        h_flex()
+            .absolute()
+            .top_3()
+            .left_4()
+            .right_4()
+            .items_center()
+            .justify_between()
+            .child(div().when(total > 1, |slot| {
+                slot.px_2p5()
+                    .py_1()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background.opacity(0.88))
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child(format!("{} / {total}", index.saturating_add(1)))
+            }))
+            .child(controls)
+            .into_any_element()
+    }
+
+    fn render_lightbox_nav_button(is_prev: bool, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let (id, icon, tooltip, action) = if is_prev {
+            (
+                "lightbox-prev",
+                IconName::ChevronLeft,
+                "Previous image (←)",
+                LightboxAction::PrevPage,
+            )
+        } else {
+            (
+                "lightbox-next",
+                IconName::ChevronRight,
+                "Next image (→)",
+                LightboxAction::NextPage,
+            )
+        };
+
+        let mut wrapper = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .px_3();
+        wrapper = if is_prev {
+            wrapper.left_0()
+        } else {
+            wrapper.right_0()
+        };
+
+        wrapper
+            .child(
+                Button::new(id)
+                    .outline()
+                    .small()
+                    .rounded_full()
+                    .bg(cx.theme().background.opacity(0.85))
+                    .icon(icon)
+                    .disabled(disabled)
+                    .tooltip(tooltip)
+                    .accessibility_label(tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.apply_lightbox_action(action, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(in crate::ui) fn render_illust_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let index = self.detail.lightbox.page_index?;
+        let url = self.detail.page_urls.get(index)?.clone();
+        let total = self.detail.page_urls.len();
+        let (box_w, box_h) = self.detail.lightbox.image_box_size();
+        let is_zoomed = self.detail.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
+        let radius = cx.theme().radius;
+        let spinner_color = cx.theme().primary;
+
+        let image_el = div()
+            .id(SharedString::from(format!("lightbox-img-{index}")))
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&this.lightbox_focus, cx);
+            }))
+            .child(
+                img(SharedString::from(url))
+                    .w(px(box_w))
+                    .h(px(box_h))
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Contain)
+                    .with_loading(move || {
+                        h_flex()
+                            .w(px(box_w))
+                            .h(px(box_h))
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().color(spinner_color))
+                            .into_any_element()
+                    }),
+            );
+
+        let canvas = if is_zoomed {
+            div()
+                .id("lightbox-scroll-canvas")
+                .size_full()
+                .overflow_scroll()
+                .track_scroll(&self.detail.lightbox.scroll)
+                .child(
+                    div()
+                        .min_w_full()
+                        .min_h_full()
+                        .p_12()
+                        .flex()
+                        .items_start()
+                        .justify_start()
+                        .child(image_el),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("lightbox-fit-canvas")
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(image_el)
+                .into_any_element()
+        };
+
+        let mut overlay = div()
+            .id("illust-lightbox-overlay")
+            .absolute()
+            .inset_0()
+            .size_full()
+            .occlude()
+            .bg(black().opacity(0.92))
+            .track_focus(&self.lightbox_focus)
+            .on_key_down(cx.listener(Self::on_lightbox_key_down))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_detail_lightbox(cx);
+            }))
+            .child(canvas);
+
+        if total > 1 {
+            overlay = overlay
+                .child(Self::render_lightbox_nav_button(true, index == 0, cx))
+                .child(Self::render_lightbox_nav_button(
+                    false,
+                    index.saturating_add(1) >= total,
+                    cx,
+                ));
+        }
+
+        Some(
+            overlay
+                .child(self.render_lightbox_toolbar(index, total, cx))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LIGHTBOX_ZOOM_DEFAULT_PCT, LIGHTBOX_ZOOM_MAX_PCT, LIGHTBOX_ZOOM_MIN_PCT, LightboxAction,
+        LightboxState, classify_lightbox_key,
+    };
+
+    #[test]
+    fn lightbox_navigation_clamps_to_bounds_and_resets_zoom() {
+        let mut lb = LightboxState::default();
+        assert!(!lb.is_open());
+
+        lb.open(1, 3);
+        assert_eq!(lb.page_index, Some(1));
+        assert!(lb.zoom_in());
+        assert_eq!(lb.zoom_pct, 125);
+
+        assert!(lb.step_page(1, 3));
+        assert_eq!(lb.page_index, Some(2));
+        assert_eq!(lb.zoom_pct, LIGHTBOX_ZOOM_DEFAULT_PCT);
+        assert!(!lb.step_page(1, 3));
+
+        assert!(lb.step_page(-1, 3));
+        assert_eq!(lb.page_index, Some(1));
+        assert!(lb.step_page(-1, 3));
+        assert_eq!(lb.page_index, Some(0));
+        assert!(!lb.step_page(-1, 3));
+
+        lb.close();
+        assert!(!lb.is_open());
+    }
+
+    #[test]
+    fn lightbox_zoom_steps_clamp_between_50_and_400_and_reset() {
+        let mut lb = LightboxState::default();
+        lb.open(0, 1);
+
+        for _ in 0..20 {
+            lb.zoom_in();
+        }
+        assert_eq!(lb.zoom_pct, LIGHTBOX_ZOOM_MAX_PCT);
+        assert!(!lb.zoom_in());
+
+        assert!(lb.reset_zoom());
+        assert_eq!(lb.zoom_pct, LIGHTBOX_ZOOM_DEFAULT_PCT);
+        assert!(!lb.reset_zoom());
+
+        for _ in 0..10 {
+            lb.zoom_out();
+        }
+        assert_eq!(lb.zoom_pct, LIGHTBOX_ZOOM_MIN_PCT);
+        assert!(!lb.zoom_out());
+    }
+
+    #[test]
+    fn lightbox_key_classifier_handles_arrows_escape_and_cmd_ctrl_zoom() {
+        assert_eq!(
+            classify_lightbox_key("escape", None, false),
+            Some(LightboxAction::Close)
+        );
+        assert_eq!(
+            classify_lightbox_key("left", None, false),
+            Some(LightboxAction::PrevPage)
+        );
+        assert_eq!(
+            classify_lightbox_key("right", None, false),
+            Some(LightboxAction::NextPage)
+        );
+        assert_eq!(
+            classify_lightbox_key("=", Some("="), true),
+            Some(LightboxAction::ZoomIn)
+        );
+        assert_eq!(
+            classify_lightbox_key("+", Some("+"), true),
+            Some(LightboxAction::ZoomIn)
+        );
+        assert_eq!(
+            classify_lightbox_key("-", Some("-"), true),
+            Some(LightboxAction::ZoomOut)
+        );
+        assert_eq!(
+            classify_lightbox_key("0", Some("0"), true),
+            Some(LightboxAction::ResetZoom)
+        );
+        assert_eq!(classify_lightbox_key("=", Some("="), false), None);
+        assert_eq!(classify_lightbox_key("left", None, true), None);
+    }
+}
