@@ -16,7 +16,10 @@ use std::time::Duration;
 use turso::{Builder, Connection, Database};
 
 pub use filter::{FilterState, SortOrder, TagFilterState};
-pub use index::{BookmarkIndex, IndexedTagEntry, IndexedTagMeta, IndexedWorkspaceResult};
+pub use index::{
+    BookmarkIndex, IndexedArtistEntry, IndexedArtistMeta, IndexedTagEntry, IndexedTagMeta,
+    IndexedWorkspaceResult,
+};
 use models::DbError;
 pub use models::{
     FollowedArtistRow, IllustCard, TagRow, UpsertBookmark, UpsertFollowedArtist, UpsertTag,

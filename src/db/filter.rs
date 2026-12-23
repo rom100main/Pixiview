@@ -51,7 +51,7 @@ pub enum TagFilterState {
     Excluded,
 }
 
-/// Complete search, checkbox, sort, and tag filter state for the Bookmarks workspace.
+/// Complete search, checkbox, sort, tag, and artist filter state for the Bookmarks workspace.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterState {
@@ -64,9 +64,14 @@ pub struct FilterState {
     pub show_safe: bool,
     pub show_r18: bool,
     pub show_r18g: bool,
+    pub show_artist_tags: bool,
+    pub show_user_tags: bool,
     pub include_tags: Vec<String>,
     pub exclude_tags: Vec<String>,
     pub tag_search_query: String,
+    pub include_artists: Vec<i64>,
+    pub exclude_artists: Vec<i64>,
+    pub artist_search_query: String,
 }
 
 impl Default for FilterState {
@@ -81,9 +86,14 @@ impl Default for FilterState {
             show_safe: true,
             show_r18: false,
             show_r18g: false,
+            show_artist_tags: true,
+            show_user_tags: true,
             include_tags: Vec::new(),
             exclude_tags: Vec::new(),
             tag_search_query: String::new(),
+            include_artists: Vec::new(),
+            exclude_artists: Vec::new(),
+            artist_search_query: String::new(),
         }
     }
 }
@@ -118,6 +128,35 @@ impl FilterState {
         self.exclude_tags.push(name.to_owned());
     }
 
+    #[must_use]
+    pub fn artist_state(&self, user_id: i64) -> TagFilterState {
+        if self.include_artists.contains(&user_id) {
+            TagFilterState::Included
+        } else if self.exclude_artists.contains(&user_id) {
+            TagFilterState::Excluded
+        } else {
+            TagFilterState::Neutral
+        }
+    }
+
+    pub fn toggle_include_artist(&mut self, user_id: i64) {
+        if let Some(pos) = self.include_artists.iter().position(|&id| id == user_id) {
+            self.include_artists.remove(pos);
+            return;
+        }
+        self.exclude_artists.retain(|&id| id != user_id);
+        self.include_artists.push(user_id);
+    }
+
+    pub fn toggle_exclude_artist(&mut self, user_id: i64) {
+        if let Some(pos) = self.exclude_artists.iter().position(|&id| id == user_id) {
+            self.exclude_artists.remove(pos);
+            return;
+        }
+        self.include_artists.retain(|&id| id != user_id);
+        self.exclude_artists.push(user_id);
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -138,8 +177,12 @@ mod tests {
         assert!(state.show_safe);
         assert!(!state.show_r18);
         assert!(!state.show_r18g);
+        assert!(state.show_artist_tags);
+        assert!(state.show_user_tags);
         assert_eq!(state.include_tags.len(), 0);
         assert_eq!(state.exclude_tags.len(), 0);
+        assert_eq!(state.include_artists.len(), 0);
+        assert_eq!(state.exclude_artists.len(), 0);
     }
 
     #[test]
@@ -161,5 +204,26 @@ mod tests {
         state.toggle_include_tag("風景");
         state.toggle_include_tag("風景");
         assert_eq!(state.tag_state("風景"), TagFilterState::Neutral);
+    }
+
+    #[test]
+    fn artist_toggles_are_mutually_exclusive_and_reversible() {
+        let mut state = FilterState::default();
+        assert_eq!(state.artist_state(42), TagFilterState::Neutral);
+
+        state.toggle_include_artist(42);
+        assert_eq!(state.artist_state(42), TagFilterState::Included);
+
+        state.toggle_exclude_artist(42);
+        assert_eq!(state.artist_state(42), TagFilterState::Excluded);
+        assert_eq!(state.include_artists.len(), 0);
+
+        state.toggle_exclude_artist(42);
+        assert_eq!(state.artist_state(42), TagFilterState::Neutral);
+        assert_eq!(state.exclude_artists.len(), 0);
+
+        state.toggle_include_artist(42);
+        state.toggle_include_artist(42);
+        assert_eq!(state.artist_state(42), TagFilterState::Neutral);
     }
 }

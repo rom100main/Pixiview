@@ -504,22 +504,7 @@ async fn open_rebuilds_corrupt_and_incompatible_local_db_automatically() {
     assert_eq!(changed, 0);
 }
 
-#[tokio::test]
-async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
-    let store = seeded_store().await;
-    let _ = store
-        .upsert_user_bookmark_tags_batch(&[
-            (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
-            (102, vec!["wallpaper".to_owned()]),
-        ])
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-
-    let index = store
-        .load_index()
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-
+fn parity_filter_cases() -> Vec<FilterState> {
     let all_on = FilterState {
         show_public: true,
         show_private: true,
@@ -566,6 +551,46 @@ async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
             include_tags: vec!["nonexistent-tag".to_owned()],
             ..FilterState::default()
         },
+        FilterState {
+            show_artist_tags: true,
+            show_user_tags: false,
+            ..all_on.clone()
+        },
+        FilterState {
+            show_artist_tags: false,
+            show_user_tags: true,
+            ..all_on.clone()
+        },
+        FilterState {
+            show_artist_tags: false,
+            show_user_tags: false,
+            ..all_on.clone()
+        },
+        FilterState {
+            show_artist_tags: false,
+            show_user_tags: true,
+            include_tags: vec!["風景".to_owned()],
+            ..all_on.clone()
+        },
+        FilterState {
+            show_artist_tags: true,
+            show_user_tags: false,
+            include_tags: vec!["wallpaper".to_owned()],
+            ..all_on.clone()
+        },
+        FilterState {
+            include_artists: vec![1, 3],
+            ..all_on.clone()
+        },
+        FilterState {
+            exclude_artists: vec![2],
+            ..all_on.clone()
+        },
+        FilterState {
+            include_artists: vec![1],
+            include_tags: vec!["空".to_owned()],
+            ..all_on.clone()
+        },
     ];
     for sort in SortOrder::ALL {
         cases.push(FilterState {
@@ -573,8 +598,26 @@ async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
             ..all_on.clone()
         });
     }
+    cases
+}
 
-    for filter in &cases {
+#[tokio::test]
+async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
+    let store = seeded_store().await;
+    let _ = store
+        .upsert_user_bookmark_tags_batch(&[
+            (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
+            (102, vec!["wallpaper".to_owned()]),
+        ])
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    for filter in &parity_filter_cases() {
         let sql_res = store
             .query_workspace(filter)
             .await
@@ -727,4 +770,136 @@ async fn followed_artist_single_upsert_and_delete_write_through() {
         .await
         .unwrap_or_else(|_| std::process::abort());
     assert_eq!(after.len(), 0);
+}
+
+#[tokio::test]
+async fn tag_source_checkboxes_filter_artist_and_user_tags_independently() {
+    let store = seeded_store().await;
+    // 101 has artist tags ["風景", "空", "オリジナル"] AND user tags ["wallpaper", "風景"].
+    // 102 has artist tags ["風景", "夜景"] AND user tag ["wallpaper"].
+    let _ = store
+        .upsert_user_bookmark_tags_batch(&[
+            (101, vec!["wallpaper".to_owned(), "風景".to_owned()]),
+            (102, vec!["wallpaper".to_owned()]),
+        ])
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    // User tags only: "風景" only counts on 101 (where from_bookmark = 1), "夜景" disappears.
+    let user_only = FilterState {
+        show_artist_tags: false,
+        show_user_tags: true,
+        ..FilterState::default()
+    };
+    let res = index.query_workspace(&user_only);
+    let names: Vec<(&str, u64)> = res
+        .tags
+        .iter()
+        .map(|t| (t.name.as_str(), t.count))
+        .collect();
+    assert_eq!(names, vec![("wallpaper", 2), ("風景", 1)]);
+
+    // Artist tags only: "wallpaper" disappears, "風景" counts on both 101 and 102.
+    let artist_only = FilterState {
+        show_artist_tags: true,
+        show_user_tags: false,
+        ..FilterState::default()
+    };
+    let res = index.query_workspace(&artist_only);
+    assert!(res.tags.iter().all(|t| t.name != "wallpaper"));
+    assert_eq!(
+        res.tags.iter().find(|t| t.name == "風景").map(|t| t.count),
+        Some(2)
+    );
+
+    // Neither tag source checked: artworks still show when no tag is included, tag list is empty.
+    let neither = FilterState {
+        show_artist_tags: false,
+        show_user_tags: false,
+        ..FilterState::default()
+    };
+    let res = index.query_workspace(&neither);
+    assert_eq!(res.total_count, 2);
+    assert_eq!(res.tags.len(), 0);
+}
+
+#[tokio::test]
+async fn artist_include_uses_or_semantics_with_faceted_counts_and_search() {
+    let store = seeded_store().await;
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+
+    let mut filter = FilterState {
+        show_public: true,
+        show_private: true,
+        show_non_ai: true,
+        show_ai: true,
+        show_safe: true,
+        show_r18: true,
+        show_r18g: true,
+        ..FilterState::default()
+    };
+
+    // Include Hana (1): grid shows [101, 105], while Ren (2) and SynthBot (3) keep their faceted counts.
+    filter.toggle_include_artist(1);
+    let res = index.query(&filter);
+    let ids: Vec<i64> = res
+        .illust_indices
+        .iter()
+        .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+        .collect();
+    assert_eq!(ids, vec![101, 105]);
+
+    let artist_counts: Vec<(i64, u64, TagFilterState)> = res
+        .unfiltered_artists
+        .iter()
+        .filter_map(|e| Some((index.artist(e.artist_idx)?.user_id, e.count, e.state)))
+        .collect();
+    assert_eq!(
+        artist_counts,
+        vec![
+            (1, 2, TagFilterState::Included),
+            (2, 2, TagFilterState::Neutral),
+            (3, 1, TagFilterState::Neutral),
+        ]
+    );
+
+    // Include SynthBot (3) as well -> OR semantics: [101, 104, 105]
+    filter.toggle_include_artist(3);
+    let res_or = index.query(&filter);
+    let ids_or: Vec<i64> = res_or
+        .illust_indices
+        .iter()
+        .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+        .collect();
+    assert_eq!(ids_or, vec![101, 104, 105]);
+
+    // Filter artist list by account or name substring
+    let filtered_by_acct = index.filter_artists(&res_or.unfiltered_artists, "acct_2");
+    assert_eq!(filtered_by_acct.len(), 1);
+    assert_eq!(
+        filtered_by_acct
+            .first()
+            .and_then(|e| index.artist(e.artist_idx))
+            .map(|m| m.user_id),
+        Some(2)
+    );
+
+    // Exclude Ren (2) -> stays visible at count 0 with Excluded state
+    filter.toggle_exclude_artist(2);
+    let res_exc = index.query(&filter);
+    let ren = res_exc
+        .unfiltered_artists
+        .iter()
+        .find(|e| index.artist(e.artist_idx).is_some_and(|m| m.user_id == 2));
+    assert_eq!(
+        ren.map(|e| (e.count, e.state)),
+        Some((0, TagFilterState::Excluded))
+    );
 }

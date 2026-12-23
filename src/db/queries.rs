@@ -92,8 +92,18 @@ fn append_checkbox_clauses(builder: &mut WhereBuilder, filter: &FilterState) {
     }
 }
 
-fn append_search_clauses(builder: &mut WhereBuilder, search_query: &str) {
-    for term in search_query.split_whitespace() {
+const fn tag_source_predicate(filter: &FilterState) -> &'static str {
+    match (filter.show_artist_tags, filter.show_user_tags) {
+        (true, true) => "(it.from_illust = 1 OR it.from_bookmark = 1)",
+        (true, false) => "it.from_illust = 1",
+        (false, true) => "it.from_bookmark = 1",
+        (false, false) => "0 = 1",
+    }
+}
+
+fn append_search_clauses(builder: &mut WhereBuilder, filter: &FilterState) {
+    let src_pred = tag_source_predicate(filter);
+    for term in filter.search_query.split_whitespace() {
         let pattern = escape_like(&term.to_lowercase());
         let p_text = builder.push_param(pattern.clone());
         let p_tag_name = builder.push_param(pattern.clone());
@@ -105,6 +115,7 @@ fn append_search_clauses(builder: &mut WhereBuilder, search_query: &str) {
                  SELECT 1 FROM illust_tags it \
                  JOIN tags t ON t.id = it.tag_id \
                  WHERE it.illust_id = i.id \
+                   AND {src_pred} \
                    AND (t.name_lower LIKE ?{p_tag_name} ESCAPE '\\' \
                         OR COALESCE(t.translated_name_lower, '') LIKE ?{p_tag_trans} ESCAPE '\\')\
              ))"
@@ -152,11 +163,18 @@ async fn resolve_tag_ids(
     Ok(map)
 }
 
-fn append_tag_id_clauses(builder: &mut WhereBuilder, include_ids: &[i64], exclude_ids: &[i64]) {
+fn append_tag_id_clauses(
+    builder: &mut WhereBuilder,
+    filter: &FilterState,
+    include_ids: &[i64],
+    exclude_ids: &[i64],
+) {
+    let src_pred = tag_source_predicate(filter);
     for &tag_id in include_ids {
         let idx = builder.push_param(tag_id);
         builder.push_clause(format!(
-            "EXISTS (SELECT 1 FROM illust_tags it WHERE it.illust_id = i.id AND it.tag_id = ?{idx})"
+            "EXISTS (SELECT 1 FROM illust_tags it \
+                     WHERE it.illust_id = i.id AND it.tag_id = ?{idx} AND {src_pred})"
         ));
     }
 
@@ -167,9 +185,30 @@ fn append_tag_id_clauses(builder: &mut WhereBuilder, include_ids: &[i64], exclud
             placeholders.push(format!("?{idx}"));
         }
         builder.push_clause(format!(
-            "NOT EXISTS (SELECT 1 FROM illust_tags it WHERE it.illust_id = i.id AND it.tag_id IN ({}))",
+            "NOT EXISTS (SELECT 1 FROM illust_tags it \
+                         WHERE it.illust_id = i.id AND it.tag_id IN ({}) AND {src_pred})",
             placeholders.join(", ")
         ));
+    }
+}
+
+fn append_artist_id_clauses(builder: &mut WhereBuilder, filter: &FilterState) {
+    if !filter.include_artists.is_empty() {
+        let mut placeholders = Vec::with_capacity(filter.include_artists.len());
+        for &user_id in &filter.include_artists {
+            let idx = builder.push_param(user_id);
+            placeholders.push(format!("?{idx}"));
+        }
+        builder.push_clause(format!("i.user_id IN ({})", placeholders.join(", ")));
+    }
+
+    if !filter.exclude_artists.is_empty() {
+        let mut placeholders = Vec::with_capacity(filter.exclude_artists.len());
+        for &user_id in &filter.exclude_artists {
+            let idx = builder.push_param(user_id);
+            placeholders.push(format!("?{idx}"));
+        }
+        builder.push_clause(format!("i.user_id NOT IN ({})", placeholders.join(", ")));
     }
 }
 
@@ -352,12 +391,13 @@ async fn query_dynamic_tags(
         )
     };
 
+    let src_pred = tag_source_predicate(filter);
     let sql = format!(
         "SELECT t.name, t.translated_name, COUNT(*) AS usage_count \
          FROM illusts i \
          JOIN illust_tags it ON it.illust_id = i.id \
          JOIN tags t ON t.id = it.tag_id \
-         WHERE {where_sql}{tag_filter_sql} \
+         WHERE {where_sql} AND {src_pred}{tag_filter_sql} \
          GROUP BY t.id, t.name, t.translated_name \
          ORDER BY usage_count DESC, t.name ASC"
     );
@@ -432,7 +472,9 @@ pub async fn execute_workspace_query(
     conn: &Connection,
     filter: &FilterState,
 ) -> Result<WorkspaceQueryResult, DbError> {
-    if is_impossible_filter(filter) {
+    if is_impossible_filter(filter)
+        || (!filter.include_tags.is_empty() && !filter.show_artist_tags && !filter.show_user_tags)
+    {
         return empty_workspace_result(conn, filter).await;
     }
 
@@ -459,8 +501,9 @@ pub async fn execute_workspace_query(
 
     let mut builder = WhereBuilder::new();
     append_checkbox_clauses(&mut builder, filter);
-    append_search_clauses(&mut builder, &filter.search_query);
-    append_tag_id_clauses(&mut builder, &include_ids, &exclude_ids);
+    append_search_clauses(&mut builder, filter);
+    append_tag_id_clauses(&mut builder, filter, &include_ids, &exclude_ids);
+    append_artist_id_clauses(&mut builder, filter);
     let (where_sql, params) = builder.finish();
 
     let illusts = query_illusts(conn, &where_sql, params.clone(), filter).await?;
