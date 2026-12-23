@@ -13,12 +13,13 @@ use crate::ui::WorkspaceView;
 use crate::ui::favorites_panel::EditorTagRow;
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
+use crate::ui::pages::illust_detail::DetailRightPaneMode;
 use crate::ui::pages::search::SearchTab;
 use crate::ui::projection::GRID_COLUMNS;
 
 const DETAIL_SCROLL_STEP_PX: f32 = 180.0;
-const DETAIL_PAGE_SCROLL_PX: f32 = 520.0;
 const PAGE_JUMP_ROWS: usize = 4;
+const DETAIL_RELATED_COLUMNS: usize = 2;
 
 #[allow(clippy::derive_partial_eq_without_eq)]
 mod action_defs {
@@ -33,6 +34,8 @@ mod action_defs {
             MoveSelectionEnd,
             PageSelectionUp,
             PageSelectionDown,
+            ScrollIllustUp,
+            ScrollIllustDown,
             DismissSelection,
             OpenSelection,
             OpenArtist,
@@ -58,14 +61,13 @@ use action_defs::{
     AddAction, DismissSelection, FocusContent, FocusFavorites, FocusSearch, FocusSidebar,
     LikeIllust, MoveSelectionDown, MoveSelectionEnd, MoveSelectionHome, MoveSelectionLeft,
     MoveSelectionRight, MoveSelectionUp, NavigateBack, NavigateForward, NextTab, OpenArtist,
-    OpenSelection, PageSelectionDown, PageSelectionUp, PreviousTab, SaveIllust, ToggleFollowArtist,
-    ToggleVisibility, UnbookmarkSelection,
+    OpenSelection, PageSelectionDown, PageSelectionUp, PreviousTab, SaveIllust, ScrollIllustDown,
+    ScrollIllustUp, ToggleFollowArtist, ToggleVisibility, UnbookmarkSelection,
 };
 
 #[must_use]
 pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
     let nav = Some("Pixiview && NavReady && !Input");
-    let non_fav_nav = Some("Pixiview && NavReady && !Input && !FavoritesRegion");
     let app = Some("Pixiview && NavReady");
     let input = Some("Pixiview && NavReady > Input");
 
@@ -91,9 +93,6 @@ pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", AddAction, nav),
         KeyBinding::new("delete", UnbookmarkSelection, nav),
         KeyBinding::new("backspace", UnbookmarkSelection, nav),
-        KeyBinding::new("f", ToggleFollowArtist, non_fav_nav),
-        KeyBinding::new("p", ToggleVisibility, non_fav_nav),
-        KeyBinding::new("l", LikeIllust, non_fav_nav),
         KeyBinding::new("escape", DismissSelection, app),
         KeyBinding::new("escape", DismissSelection, input),
         KeyBinding::new("alt-left", NavigateBack, app),
@@ -101,10 +100,15 @@ pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
     ];
 
     bindings.extend(primary!("enter", OpenArtist, nav));
+    bindings.extend(primary!("up", ScrollIllustUp, nav));
+    bindings.extend(primary!("down", ScrollIllustDown, nav));
     bindings.extend(primary!("left", PreviousTab, nav));
     bindings.extend(primary!("right", NextTab, nav));
+    bindings.extend(primary!("f", ToggleFollowArtist, app));
+    bindings.extend(primary!("p", ToggleVisibility, app));
+    bindings.extend(primary!("l", LikeIllust, app));
     bindings.extend(primary!("s", SaveIllust, app));
-    bindings.extend(primary!("f", FocusSearch, app));
+    bindings.extend(primary!("k", FocusSearch, app));
     bindings.extend(primary!("1", FocusSidebar, app));
     bindings.extend(primary!("2", FocusContent, app));
     bindings.extend(primary!("3", FocusFavorites, app));
@@ -137,11 +141,7 @@ impl WorkspaceView {
         } else if self.auth.login.is_none()
             && (self.auth.session.is_some() || self.browse.total_count > 0)
         {
-            if matches!(self.keyboard.region(), KeyboardRegion::Favorites) {
-                "Pixiview NavReady FavoritesRegion"
-            } else {
-                "Pixiview NavReady"
-            }
+            "Pixiview NavReady"
         } else {
             "Pixiview"
         }
@@ -322,7 +322,13 @@ impl WorkspaceView {
                     columns: GRID_COLUMNS,
                 },
             },
-            Page::IllustDetail(_) => ContentLayout::Detail,
+            Page::IllustDetail(_) => match self.detail.right_mode {
+                DetailRightPaneMode::Metadata => ContentLayout::Grid {
+                    count: self.detail.related.len(),
+                    columns: DETAIL_RELATED_COLUMNS,
+                },
+                DetailRightPaneMode::Comments => ContentLayout::Detail,
+            },
         };
         RegionLayout {
             sidebar_count,
@@ -355,6 +361,12 @@ impl WorkspaceView {
         }))
         .on_action(cx.listener(|this, _: &PageSelectionDown, window, cx| {
             this.handle_move_page(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ScrollIllustUp, window, cx| {
+            this.handle_scroll_illust(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ScrollIllustDown, window, cx| {
+            this.handle_scroll_illust(true, window, cx);
         }))
         .on_action(cx.listener(|this, _: &DismissSelection, window, cx| {
             this.dismiss_autocomplete(cx);
@@ -488,21 +500,21 @@ impl WorkspaceView {
         });
     }
 
-    fn handle_move_vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Content
-            && matches!(self.nav.page, Page::IllustDetail(_))
-        {
-            let delta = if down {
-                DETAIL_SCROLL_STEP_PX
-            } else {
-                -DETAIL_SCROLL_STEP_PX
-            };
-            self.scroll_detail_images_by(delta);
-            window.focus(&self.keyboard_focus, cx);
-            cx.notify();
+    fn handle_scroll_illust(&self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.nav.page, Page::IllustDetail(_)) {
             return;
         }
+        let delta = if down {
+            DETAIL_SCROLL_STEP_PX
+        } else {
+            -DETAIL_SCROLL_STEP_PX
+        };
+        self.scroll_detail_images_by(delta);
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
 
+    fn handle_move_vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = if self.keyboard.region() == KeyboardRegion::Favorites {
             let current = self.keyboard.cursor(KeyboardRegion::Favorites);
             let next = step_matching_index(current, self.editor.rows.len(), down, |ix| {
@@ -525,21 +537,6 @@ impl WorkspaceView {
     }
 
     fn handle_move_horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Content
-            && matches!(self.nav.page, Page::IllustDetail(_))
-        {
-            let neighbor = if right {
-                self.detail.neighbors.next.as_ref()
-            } else {
-                self.detail.neighbors.previous.as_ref()
-            };
-            if let Some(target) = neighbor.map(|item| item.id) {
-                self.open_neighbor_illust(target, cx);
-            }
-            window.focus(&self.keyboard_focus, cx);
-            return;
-        }
-
         if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout()) {
             self.reveal_keyboard_index(self.keyboard.region(), index);
         }
@@ -548,20 +545,6 @@ impl WorkspaceView {
     }
 
     fn handle_move_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Content
-            && matches!(self.nav.page, Page::IllustDetail(_))
-        {
-            let delta = if down {
-                DETAIL_PAGE_SCROLL_PX
-            } else {
-                -DETAIL_PAGE_SCROLL_PX
-            };
-            self.scroll_detail_images_by(delta);
-            window.focus(&self.keyboard_focus, cx);
-            cx.notify();
-            return;
-        }
-
         if let Some(index) = self
             .keyboard
             .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout())
@@ -584,21 +567,6 @@ impl WorkspaceView {
     }
 
     fn handle_move_edge(&mut self, end: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Content
-            && matches!(self.nav.page, Page::IllustDetail(_))
-        {
-            if end {
-                if let Some(last) = self.detail.page_urls.len().checked_sub(1) {
-                    self.detail.images_scroll.scroll_to_reveal_item(last);
-                }
-            } else {
-                self.detail.images_scroll.scroll_to(ListOffset::default());
-            }
-            window.focus(&self.keyboard_focus, cx);
-            cx.notify();
-            return;
-        }
-
         let target = if self.keyboard.region() == KeyboardRegion::Favorites {
             let next = step_matching_index(None, self.editor.rows.len(), !end, |ix| {
                 matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
@@ -686,7 +654,14 @@ impl WorkspaceView {
                         }
                     }
                 },
-                Page::IllustDetail(_) => {}
+                Page::IllustDetail(_) => {
+                    if self.detail.right_mode == DetailRightPaneMode::Metadata {
+                        let row = index / DETAIL_RELATED_COLUMNS;
+                        self.detail
+                            .metadata_scroll
+                            .scroll_to_reveal_item(row.saturating_add(1));
+                    }
+                }
             },
         }
     }
@@ -713,6 +688,9 @@ impl WorkspaceView {
                 .works_feed(self.artist.tab)
                 .and_then(|feed| feed.illusts.get(index))
                 .map(|i| i.id),
+            Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
+                self.detail.related.get(index).map(|i| i.id)
+            }
             _ => None,
         }
     }
@@ -734,6 +712,9 @@ impl WorkspaceView {
                 .artist
                 .works_feed(self.artist.tab)
                 .and_then(|feed| feed.illusts.get(index)),
+            Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
+                self.detail.related.get(index)
+            }
             _ => None,
         }
     }
@@ -767,7 +748,13 @@ impl WorkspaceView {
             }
             KeyboardRegion::Content => {
                 if matches!(self.nav.page, Page::IllustDetail(_)) {
-                    self.open_detail_lightbox(0, window, cx);
+                    if self.keyboard.is_visible()
+                        && let Some(related_id) = self.focused_content_illust_id()
+                    {
+                        self.open_illust_from_active_list(related_id, cx);
+                    } else {
+                        self.open_detail_lightbox(0, window, cx);
+                    }
                     return;
                 }
                 if !self.keyboard.is_visible() {
@@ -811,7 +798,15 @@ impl WorkspaceView {
         let artist_id = match self.keyboard.region() {
             KeyboardRegion::Favorites => self.editor.illust.as_ref().map(|i| i.user.id),
             KeyboardRegion::Content => match self.nav.page {
-                Page::IllustDetail(_) => self.detail.illust.as_ref().map(|i| i.user.id),
+                Page::IllustDetail(_) => {
+                    if self.keyboard.is_visible()
+                        && let Some(related) = self.focused_content_remote_illust()
+                    {
+                        Some(related.user.id)
+                    } else {
+                        self.detail.illust.as_ref().map(|i| i.user.id)
+                    }
+                }
                 Page::Bookmarks => self
                     .keyboard
                     .cursor(KeyboardRegion::Content)
@@ -850,7 +845,12 @@ impl WorkspaceView {
             }
             KeyboardRegion::Content => {
                 if let Page::IllustDetail(illust_id) = self.nav.page {
-                    self.on_card_favorite_clicked(illust_id, cx);
+                    let target_id = if self.keyboard.is_visible() {
+                        self.focused_content_illust_id().unwrap_or(illust_id)
+                    } else {
+                        illust_id
+                    };
+                    self.on_card_favorite_clicked(target_id, cx);
                     window.focus(&self.keyboard_focus, cx);
                     return;
                 }
@@ -899,7 +899,13 @@ impl WorkspaceView {
         let target_user = if self.keyboard.region() == KeyboardRegion::Favorites {
             self.editor.illust.as_ref().map(|i| i.user.clone())
         } else if matches!(self.nav.page, Page::IllustDetail(_)) {
-            self.detail.illust.as_ref().map(|i| i.user.clone())
+            if self.keyboard.is_visible()
+                && let Some(related) = self.focused_content_remote_illust()
+            {
+                Some(related.user.clone())
+            } else {
+                self.detail.illust.as_ref().map(|i| i.user.clone())
+            }
         } else if self.keyboard.is_visible() {
             match self.nav.page {
                 Page::Search if self.search.tab == SearchTab::Users => self
@@ -949,6 +955,16 @@ impl WorkspaceView {
 
     fn change_tab_from_keyboard(&mut self, forward: bool, cx: &mut Context<Self>) {
         match self.nav.page {
+            Page::IllustDetail(_) => {
+                let neighbor = if forward {
+                    self.detail.neighbors.next.as_ref()
+                } else {
+                    self.detail.neighbors.previous.as_ref()
+                };
+                if let Some(target) = neighbor.map(|item| item.id) {
+                    self.open_neighbor_illust(target, cx);
+                }
+            }
             Page::Rankings => {
                 let modes = if self.feeds.ranking_r18 {
                     RankingMode::R18

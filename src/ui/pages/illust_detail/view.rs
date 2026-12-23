@@ -25,6 +25,7 @@ use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::navigation::Page;
 
 pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
@@ -602,15 +603,15 @@ impl WorkspaceView {
         let mut row = h_flex().w_full().px_4().gap_2().pb_2();
         let mut rendered = 0_usize;
         if let Some(slice) = self.detail.related.get(start..end) {
-            for item in slice {
+            for (offset, item) in slice.iter().enumerate() {
                 rendered = rendered.saturating_add(1);
                 let data = CardData::from_remote(item);
-                row = row.child(render_illust_card(
-                    &data,
-                    RELATED_TILE_PX,
-                    CardOptions::RELATED,
-                    cx,
-                ));
+                let item_ix = start.saturating_add(offset);
+                let opts = CardOptions {
+                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                    ..CardOptions::RELATED
+                };
+                row = row.child(render_illust_card(&data, RELATED_TILE_PX, opts, cx));
             }
         }
         if rendered < 2 {
