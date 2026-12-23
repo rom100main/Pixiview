@@ -1,16 +1,18 @@
 //! Artist Profile page state, parallel detail/follow/tab loaders, and public/private follow actions.
+mod view;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
-use super::components::artist_row::artist_row_tile_px;
-use super::remote::{RemoteFeedState, fetch_with_session_refresh};
-use super::search::LoadStatus;
-use super::{Generation, WorkspaceView};
 use crate::pixiv::{
     BookmarkRestrict, FollowState, UserDetail, UserPreview, UserPreviewsPage, UserWorkType,
 };
+use crate::ui::components::artist_row::artist_row_tile_px;
+use crate::ui::components::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
+use crate::ui::pages::search::LoadStatus;
+use crate::ui::{Generation, WorkspaceView};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArtistTab {
@@ -162,12 +164,12 @@ impl ArtistProfileState {
 }
 
 impl WorkspaceView {
-    pub(super) fn sync_artist_lists(&mut self, window: &Window) {
+    pub(in crate::ui) fn sync_artist_lists(&mut self, window: &Window) {
         let width = Self::central_available_width(window);
         self.artist.sync_lists(width);
     }
 
-    pub(super) fn load_artist_profile(&mut self, artist_id: i64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn load_artist_profile(&mut self, artist_id: i64, cx: &mut Context<Self>) {
         if self.artist.artist_id == Some(artist_id)
             && (self.artist.detail.is_some() || self.artist.detail_status.is_loading())
         {

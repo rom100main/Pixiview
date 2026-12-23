@@ -1,5 +1,9 @@
-//! Scrollable workspace content list combining the top search/filter/tag controls (item 0)
-//! with the 6-wide virtualized illustration grid rows (items `1..=row_count`).
+//! Local Bookmarks page: scrollable search/filter/tag header (item 0)
+//! paired with the 6-wide virtualized illustration grid (items `1..=row_count`).
+mod filters;
+mod tag_panel;
+mod toolbar;
+
 use std::time::Instant;
 
 use gpui_kit::component::{
@@ -15,9 +19,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, list, px};
 
-use super::WorkspaceView;
-use super::components::illust_card::{CardData, CardOptions, render_illust_card};
-use super::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
+use crate::ui::WorkspaceView;
+use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 
 impl WorkspaceView {
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
@@ -156,7 +160,7 @@ impl WorkspaceView {
         self.render_grid_row(row_index, self.last_tile_px, cx)
     }
 
-    pub(super) fn render_scrollable_workspace(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_scrollable_workspace(&self, cx: &Context<Self>) -> AnyElement {
         div()
             .relative()
             .flex_1()

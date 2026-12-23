@@ -17,10 +17,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, list, px, rems,
 };
 
-use super::illust_detail::{DETAIL_RIGHT_PANEL_PX, format_short_date};
+use super::DetailRightPaneMode;
+use super::view::{DETAIL_RIGHT_PANEL_PX, format_short_date};
 use crate::pixiv::IllustComment;
 use crate::ui::WorkspaceView;
-use crate::ui::detail::DetailRightPaneMode;
 use crate::ui::navigation::Page;
 
 impl WorkspaceView {

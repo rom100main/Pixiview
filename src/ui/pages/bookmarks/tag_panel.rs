@@ -18,8 +18,8 @@ use gpui_kit::{
     uniform_list,
 };
 
-use super::WorkspaceView;
 use crate::db::{IndexedTagEntry, IndexedTagMeta, TagFilterState};
+use crate::ui::WorkspaceView;
 
 impl WorkspaceView {
     fn render_active_tag_chips(&self, cx: &Context<Self>) -> Option<AnyElement> {

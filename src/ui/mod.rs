@@ -1,22 +1,12 @@
-//! Desktop UI workspace composed of isolated GPUI entities and pure modules.
-mod artist;
+//! Desktop UI workspace composed of isolated GPUI entities and domain-scoped feature modules.
 mod auth;
 mod components;
-mod detail;
-mod filters;
-mod grid;
+mod favorites_panel;
 mod navigation;
 mod pages;
 mod projection;
-mod remote;
-mod right_panel;
-mod right_panel_view;
-mod search;
-mod search_controls;
 mod shell;
 mod sync;
-mod tag_panel;
-mod toolbar;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,15 +21,14 @@ use gpui_kit::{
     Subscription, Task, UniformListScrollHandle, Window, px,
 };
 
-use self::artist::ArtistProfileState;
 use self::auth::AuthState;
-use self::detail::IllustDetailState;
+use self::components::remote_feed::{FeedKind, RemoteFeeds};
+use self::favorites_panel::BookmarkEditorState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
+use self::pages::artist_profile::ArtistProfileState;
+use self::pages::illust_detail::IllustDetailState;
+use self::pages::search::{SearchControls, SearchState};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
-use self::remote::{FeedKind, RemoteFeeds};
-use self::right_panel::BookmarkEditorState;
-use self::search::SearchState;
-use self::search_controls::SearchControls;
 use self::sync::SyncState;
 use crate::db::{
     BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,

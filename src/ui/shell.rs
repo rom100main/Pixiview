@@ -23,8 +23,8 @@ use gpui_kit::{
     Styled, Window, div, px, rems, uniform_list,
 };
 
+use super::components::remote_feed::FeedKind;
 use super::navigation::Page;
-use super::remote::FeedKind;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
 

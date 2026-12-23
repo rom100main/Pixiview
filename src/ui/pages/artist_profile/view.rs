@@ -20,9 +20,9 @@ use gpui_kit::{
     div, img, list, px, rems,
 };
 
+use super::ArtistTab;
 use crate::pixiv::{UserDetail, extract_artist_social_links};
 use crate::ui::WorkspaceView;
-use crate::ui::artist::ArtistTab;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};

@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
-use super::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
-use super::{Generation, WorkspaceView};
 use crate::auth::{StoredSession, save_session};
 use crate::pixiv::{
     AccessToken, ApiError, AuthSession, BookmarkPage, FollowRestrict, PixivClient, PixivIllust,
     RankingMode,
 };
+use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use crate::ui::{Generation, WorkspaceView};
 
 /// Paginated list state for any remote 6-wide Pixiv illustration grid.
 pub struct RemoteFeedState {
@@ -190,7 +190,7 @@ where
 }
 
 impl WorkspaceView {
-    pub(super) fn persist_refreshed_session(&mut self, fresh: AuthSession) {
+    pub(in crate::ui) fn persist_refreshed_session(&mut self, fresh: AuthSession) {
         let stored = StoredSession {
             refresh_token: fresh.refresh_token.clone(),
             php_session_id: fresh.php_session_id.clone(),
@@ -200,14 +200,14 @@ impl WorkspaceView {
         self.auth.session = Some(fresh);
     }
 
-    pub(super) fn sync_remote_lists(&mut self, window: &Window) {
+    pub(in crate::ui) fn sync_remote_lists(&mut self, window: &Window) {
         let width = Self::central_available_width(window);
         self.feeds.home.sync_list(width);
         self.feeds.rankings.sync_list(width);
         self.feeds.feed.sync_list(width);
     }
 
-    pub(super) fn ensure_feed_loaded(&mut self, kind: FeedKind, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn ensure_feed_loaded(&mut self, kind: FeedKind, cx: &mut Context<Self>) {
         let state = self.feeds.get(kind);
         if state.loaded_once || state.loading {
             return;
@@ -215,7 +215,7 @@ impl WorkspaceView {
         self.load_remote_feed(kind, false, cx);
     }
 
-    pub(super) fn load_remote_feed(
+    pub(in crate::ui) fn load_remote_feed(
         &mut self,
         kind: FeedKind,
         load_more: bool,
@@ -297,7 +297,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn select_ranking_mode(&mut self, mode: RankingMode, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn select_ranking_mode(&mut self, mode: RankingMode, cx: &mut Context<Self>) {
         if self.feeds.ranking_mode == mode && self.feeds.rankings.loaded_once {
             return;
         }
@@ -305,7 +305,7 @@ impl WorkspaceView {
         self.load_remote_feed(FeedKind::Rankings, false, cx);
     }
 
-    pub(super) fn select_ranking_r18(&mut self, r18: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn select_ranking_r18(&mut self, r18: bool, cx: &mut Context<Self>) {
         if self.feeds.ranking_r18 == r18 {
             return;
         }
@@ -319,7 +319,7 @@ impl WorkspaceView {
         self.load_remote_feed(FeedKind::Rankings, false, cx);
     }
 
-    pub(super) fn select_feed_restrict(
+    pub(in crate::ui) fn select_feed_restrict(
         &mut self,
         restrict: FollowRestrict,
         cx: &mut Context<Self>,

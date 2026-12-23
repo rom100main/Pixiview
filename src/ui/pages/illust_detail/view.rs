@@ -19,11 +19,11 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, list, px, rems,
 };
 
+use super::{DetailRightPaneMode, LikeStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::tag_chip::render_tag_chip;
-use crate::ui::detail::{DetailRightPaneMode, LikeStatus};
 use crate::ui::navigation::Page;
 
 pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;

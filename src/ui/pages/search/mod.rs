@@ -1,19 +1,23 @@
 //! Search page state, autocomplete, trending tags, Pixpedia tag info, and artist follow actions.
+mod controls;
+mod view;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
-use super::components::artist_row::artist_row_tile_px;
-use super::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
-use super::remote::fetch_with_session_refresh;
-use super::{Generation, WorkspaceView};
+pub use self::controls::SearchControls;
 use crate::db::UpsertFollowedArtist;
 use crate::pixiv::{
     BookmarkPage, BookmarkRestrict, PixivIllust, PixivTag, SearchIllustQuery, TrendingTag,
     UserPreview, UserPreviewsPage, WebTagSearchInfo, illust_matches_search_filters, run_on_tokio,
 };
+use crate::ui::components::artist_row::artist_row_tile_px;
+use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
+use crate::ui::{Generation, WorkspaceView};
 
 const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -200,7 +204,7 @@ impl SearchState {
 }
 
 impl WorkspaceView {
-    pub(super) fn sync_search_lists(&mut self, window: &Window) {
+    pub(in crate::ui) fn sync_search_lists(&mut self, window: &Window) {
         let width = Self::central_available_width(window);
         self.search.sync_lists(width);
     }
@@ -226,14 +230,14 @@ impl WorkspaceView {
         self.open_search_query(term, window, cx);
     }
 
-    pub(super) fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
         if self.search.autocomplete_open {
             self.search.autocomplete_open = false;
             cx.notify();
         }
     }
 
-    pub(super) fn schedule_autocomplete(&mut self, term: &str, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn schedule_autocomplete(&mut self, term: &str, cx: &mut Context<Self>) {
         let trimmed = term.trim().to_owned();
         if trimmed.is_empty() {
             self.search.autocomplete = Arc::from([]);
@@ -273,7 +277,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn ensure_trending_loaded(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn ensure_trending_loaded(&mut self, cx: &mut Context<Self>) {
         if self.search.trending_status != TrendingStatus::Unloaded {
             return;
         }
@@ -333,7 +337,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn execute_current_search(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn execute_current_search(&mut self, cx: &mut Context<Self>) {
         let trimmed = self.nav.global_query.trim().to_owned();
         self.search.query.word.clone_from(&trimmed);
         self.search.query.is_premium = self

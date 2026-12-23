@@ -1,13 +1,15 @@
 //! Right sidebar ("last favorites edit panel") for rapid bookmark & tag curation.
+mod view;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{Context, Task, UniformListScrollHandle};
 
-use super::remote::fetch_with_session_refresh;
-use super::{Generation, WorkspaceView};
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
+use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::{Generation, WorkspaceView};
 
 /// Maximum number of bookmark tags Pixiv allows on a single illustration.
 pub const MAX_BOOKMARK_TAGS: usize = 10;

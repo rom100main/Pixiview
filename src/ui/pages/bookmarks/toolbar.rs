@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use super::WorkspaceView;
+use crate::ui::WorkspaceView;
 
 impl WorkspaceView {
     pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {

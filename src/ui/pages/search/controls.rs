@@ -6,10 +6,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
-use super::WorkspaceView;
 use crate::pixiv::{
     PopularityTag, SearchAgeRating, SearchDateRange, SearchSort, SearchTarget, SearchWorkType,
 };
+use crate::ui::WorkspaceView;
 
 /// Interactive GPUI form controls bound to the Search Illustrations filter bar.
 pub struct SearchControls {

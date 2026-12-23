@@ -20,13 +20,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, list, px,
 };
 
+use super::{SearchTab, TrendingStatus};
 use crate::pixiv::SearchDateRange;
 use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
-use crate::ui::search::SearchTab;
 
 impl WorkspaceView {
     fn render_search_tabs(&self, cx: &Context<Self>) -> AnyElement {
@@ -256,8 +256,7 @@ impl WorkspaceView {
                 .child("Trending tags"),
         );
 
-        if self.search.trending_status == crate::ui::search::TrendingStatus::Loading
-            && self.search.trending.is_empty()
+        if self.search.trending_status == TrendingStatus::Loading && self.search.trending.is_empty()
         {
             return section
                 .child(

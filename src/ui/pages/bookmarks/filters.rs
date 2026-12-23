@@ -4,7 +4,7 @@ use std::time::Instant;
 use gpui_kit::component::{ActiveTheme, checkbox::Checkbox, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use super::WorkspaceView;
+use crate::ui::WorkspaceView;
 
 impl WorkspaceView {
     fn filter_divider(cx: &Context<Self>) -> AnyElement {

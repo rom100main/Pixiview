@@ -20,10 +20,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems, uniform_list,
 };
 
-use super::navigation::Page;
-use super::right_panel::{EditorTagRow, MAX_BOOKMARK_TAGS};
-use super::{RIGHT_SIDEBAR_PX, WorkspaceView};
+use super::{EditorTagRow, MAX_BOOKMARK_TAGS};
 use crate::pixiv::PixivIllust;
+use crate::ui::navigation::Page;
+use crate::ui::{RIGHT_SIDEBAR_PX, WorkspaceView};
 
 const EDITOR_ROW_HEIGHT_PX: f32 = 30.0;
 
@@ -296,7 +296,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    pub(super) fn render_right_sidebar(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_right_sidebar(&self, cx: &Context<Self>) -> AnyElement {
         let mut panel = v_flex()
             .w(px(RIGHT_SIDEBAR_PX))
             .h_full()

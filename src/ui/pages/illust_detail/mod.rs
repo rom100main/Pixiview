@@ -1,17 +1,20 @@
 //! Illustration Detail page state, parallel metadata/works/comments loaders, and Like action.
+mod comments;
+mod view;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
-use super::pages::illust_detail::DETAIL_RIGHT_PANEL_PX;
-use super::remote::fetch_with_session_refresh;
-use super::search::LoadStatus;
-use super::{Generation, WorkspaceView};
+use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
     ArtistNeighbors, CommentsPage, IllustComment, PixivIllust, UserWorkType,
     extract_illust_page_urls, select_artist_neighbors,
 };
+use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::pages::search::LoadStatus;
+use crate::ui::{Generation, WorkspaceView};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DetailRightPaneMode {
@@ -145,7 +148,7 @@ impl IllustDetailState {
 }
 
 impl WorkspaceView {
-    pub(super) fn sync_detail_lists(&mut self, window: &Window) {
+    pub(in crate::ui) fn sync_detail_lists(&mut self, window: &Window) {
         let viewer_width =
             (Self::central_available_width(window) - DETAIL_RIGHT_PANEL_PX).max(200.0);
         self.detail.sync_lists(viewer_width);
@@ -162,7 +165,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn load_illust_detail(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn load_illust_detail(&mut self, illust_id: i64, cx: &mut Context<Self>) {
         if self.detail.illust_id == Some(illust_id)
             && (self.detail.illust.is_some() || self.detail.detail_status.is_loading())
         {

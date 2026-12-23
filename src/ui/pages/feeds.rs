@@ -19,8 +19,8 @@ use gpui_kit::{
 use crate::pixiv::{FollowRestrict, RankingMode};
 use crate::ui::WorkspaceView;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::remote_feed::FeedKind;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
-use crate::ui::remote::FeedKind;
 
 impl WorkspaceView {
     fn render_rankings_header(&self, refresh_btn: Button, cx: &Context<Self>) -> AnyElement {
