@@ -7,7 +7,8 @@ use std::sync::Arc;
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 
 use crate::pixiv::{
-    BookmarkRestrict, FollowState, UserDetail, UserPreview, UserPreviewsPage, UserWorkType,
+    BookmarkRestrict, FollowState, SocialLink, UserDetail, UserPreview, UserPreviewsPage,
+    UserWorkType,
 };
 use crate::ui::components::artist_row::artist_row_tile_px;
 use crate::ui::components::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
@@ -35,12 +36,14 @@ impl ArtistTab {
 pub struct ArtistProfileState {
     pub artist_id: Option<i64>,
     pub detail: Option<UserDetail>,
+    pub web_socials: Arc<[SocialLink]>,
     pub follow_state: FollowState,
     pub tab: ArtistTab,
     pub detail_status: LoadStatus,
     pub error: Option<String>,
     pub detail_generation: Generation,
     pub detail_task: Option<Task<()>>,
+    pub web_socials_task: Option<Task<()>>,
     pub follow_task: Option<Task<()>>,
 
     pub illusts: RemoteFeedState,
@@ -64,12 +67,14 @@ impl Default for ArtistProfileState {
         Self {
             artist_id: None,
             detail: None,
+            web_socials: Arc::from([]),
             follow_state: FollowState::NotFollowed,
             tab: ArtistTab::Illustrations,
             detail_status: LoadStatus::Idle,
             error: None,
             detail_generation: Generation::default(),
             detail_task: None,
+            web_socials_task: None,
             follow_task: None,
             illusts: RemoteFeedState::default(),
             manga: RemoteFeedState::default(),
@@ -129,12 +134,14 @@ impl ArtistProfileState {
 
     pub fn clear(&mut self) {
         self.detail_task = None;
+        self.web_socials_task = None;
         self.follow_task = None;
         self.similar_task = None;
         self.detail_generation.advance();
         self.similar_generation.advance();
         self.artist_id = None;
         self.detail = None;
+        self.web_socials = Arc::from([]);
         self.follow_state = FollowState::NotFollowed;
         self.tab = ArtistTab::Illustrations;
         self.detail_status = LoadStatus::Idle;
@@ -197,6 +204,7 @@ impl WorkspaceView {
         let generation = self.artist.detail_generation.bump();
         let client = self.client.clone();
         let session_follow = session.clone();
+        let php_session_id = session.php_session_id.clone();
         cx.notify();
 
         self.artist.detail_task = Some(cx.spawn(async move |this, cx| {
@@ -259,6 +267,24 @@ impl WorkspaceView {
                     cx.notify();
                 }
             });
+        }));
+
+        let client_socials = self.client.clone();
+        self.artist.web_socials_task = Some(cx.spawn(async move |this, cx| {
+            let result = client_socials
+                .user_web_social_links(php_session_id.as_ref(), artist_id)
+                .await;
+            if let Ok(links) = result
+                && !links.is_empty()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    if this.artist.detail_generation != generation {
+                        return;
+                    }
+                    this.artist.web_socials = Arc::from(links);
+                    cx.notify();
+                });
+            }
         }));
 
         self.load_artist_works_tab(ArtistTab::Illustrations, false, cx);

@@ -107,6 +107,126 @@ fn normalize_pixiv_href(raw: &str) -> Option<String> {
     sanitize_external_url(raw)
 }
 
+fn friendly_label_for_url(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else {
+        return url.to_owned();
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host_no_www = host.strip_prefix("www.").unwrap_or(&host);
+
+    if host_no_www == "x.com" || host_no_www == "twitter.com" || host_no_www == "mobile.twitter.com"
+    {
+        if let Some(handle) = parsed
+            .path_segments()
+            .and_then(|mut s| s.next())
+            .map(str::trim)
+            .filter(|seg| {
+                !seg.is_empty()
+                    && !matches!(
+                        seg.to_ascii_lowercase().as_str(),
+                        "i" | "intent" | "home" | "search" | "hashtag" | "share"
+                    )
+            })
+        {
+            return format!("X (@{})", handle.trim_start_matches('@'));
+        }
+        return "X / Twitter".to_owned();
+    }
+    if host_no_www == "fanbox.cc" || host_no_www.ends_with(".fanbox.cc") {
+        return "FANBOX".to_owned();
+    }
+    if host_no_www == "skeb.jp" {
+        return "Skeb".to_owned();
+    }
+    if host_no_www == "bsky.app" {
+        return "Bluesky".to_owned();
+    }
+    if host_no_www == "instagram.com" {
+        return "Instagram".to_owned();
+    }
+    if host_no_www == "patreon.com" {
+        return "Patreon".to_owned();
+    }
+    if host_no_www == "booth.pm" || host_no_www.ends_with(".booth.pm") {
+        return "BOOTH".to_owned();
+    }
+    if host_no_www == "youtube.com" || host_no_www == "youtu.be" {
+        return "YouTube".to_owned();
+    }
+    if host_no_www == "twitch.tv" {
+        return "Twitch".to_owned();
+    }
+    if host_no_www == "discord.gg" || host_no_www == "discord.com" {
+        return "Discord".to_owned();
+    }
+    if host_no_www == "tumblr.com" || host_no_www.ends_with(".tumblr.com") {
+        return "Tumblr".to_owned();
+    }
+    if host_no_www == "facebook.com" {
+        return "Facebook".to_owned();
+    }
+    if host_no_www == "pawoo.net" {
+        return "Pawoo".to_owned();
+    }
+    if host_no_www.contains("misskey") {
+        return "Misskey".to_owned();
+    }
+    if host_no_www == "lit.link" {
+        return "lit.link".to_owned();
+    }
+    if host_no_www == "linktr.ee" {
+        return "Linktree".to_owned();
+    }
+    if host_no_www == "potofu.me" {
+        return "POTOFU".to_owned();
+    }
+    if host_no_www == "profcard.info" {
+        return "Profcard".to_owned();
+    }
+    if host_no_www.ends_with("circle.ms") {
+        return "Circle.ms".to_owned();
+    }
+    if host_no_www.is_empty() {
+        url.to_owned()
+    } else {
+        host_no_www.to_owned()
+    }
+}
+
+const fn is_url_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '<' | '>' | '"' | '\'' | '「' | '」' | '【' | '】' | '（' | '）' | '『' | '』' | '　'
+        )
+}
+
+fn trim_trailing_url_punct(raw: &str) -> &str {
+    raw.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '。', '、'])
+}
+
+fn extract_plain_urls(text: &str, links: &mut Vec<CaptionLink>) {
+    let mut rest = text;
+    while let Some(offset) = rest.find("https://").or_else(|| rest.find("http://")) {
+        let Some(candidate_start) = rest.get(offset..) else {
+            break;
+        };
+        let end = candidate_start
+            .find(is_url_delimiter)
+            .unwrap_or(candidate_start.len());
+        let raw_token = candidate_start.get(..end).unwrap_or("");
+        let trimmed = trim_trailing_url_punct(raw_token);
+        if let Some(url) = sanitize_external_url(trimmed)
+            && !links.iter().any(|existing| existing.url == url)
+        {
+            let label = friendly_label_for_url(&url);
+            links.push(CaptionLink { label, url });
+        }
+        let advance = offset.saturating_add(end.max(1));
+        rest = rest.get(advance..).unwrap_or("");
+    }
+}
+
 /// Converts Pixiv HTML captions/bios into clean readable text and validated external links.
 #[must_use]
 pub fn clean_pixiv_html(raw: &str) -> CleanedCaption {
@@ -169,6 +289,7 @@ pub fn clean_pixiv_html(raw: &str) -> CleanedCaption {
     }
 
     let cleaned = text.trim().to_owned();
+    extract_plain_urls(&cleaned, &mut links);
     CleanedCaption {
         text: cleaned,
         links,
@@ -195,6 +316,29 @@ mod tests {
         assert_eq!(
             sanitize_external_url("https://x.com/artist").as_deref(),
             Some("https://x.com/artist")
+        );
+    }
+
+    #[test]
+    fn extracts_plain_text_social_urls_from_artist_bio() {
+        let bio = "Twitter: https://x.com/hana_art\nFANBOX: https://hana.fanbox.cc/ (support!)\nSkeb: https://skeb.jp/@hana_art。";
+        let result = clean_pixiv_html(bio);
+        assert_eq!(
+            result.links,
+            vec![
+                CaptionLink {
+                    label: "X (@hana_art)".to_owned(),
+                    url: "https://x.com/hana_art".to_owned(),
+                },
+                CaptionLink {
+                    label: "FANBOX".to_owned(),
+                    url: "https://hana.fanbox.cc/".to_owned(),
+                },
+                CaptionLink {
+                    label: "Skeb".to_owned(),
+                    url: "https://skeb.jp/@hana_art".to_owned(),
+                },
+            ]
         );
     }
 }

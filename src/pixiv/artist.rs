@@ -6,7 +6,7 @@ use url::Url;
 
 use super::client::{PixivClient, validate_app_api_next_url};
 use super::types::{
-    AccessToken, ApiError, BookmarkPage, BookmarkRestrict, PixivUserProfileImages,
+    AccessToken, ApiError, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivUserProfileImages,
     UserPreviewsPage, deserialize_i64_or_string, deserialize_null_default,
 };
 
@@ -155,6 +155,59 @@ fn valid_http_url(raw: &str) -> Option<String> {
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
 }
 
+/// Normalizes a social URL for deduplication across App API, Web Ajax, and artist bio links
+/// (treats `twitter.com` and `x.com` as equivalent, strips `www.` and trailing `/`).
+#[must_use]
+pub fn social_url_dedup_key(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return raw.trim().to_ascii_lowercase();
+    };
+    let host_raw = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host_no_www = host_raw.strip_prefix("www.").unwrap_or(&host_raw);
+    let canonical_host = match host_no_www {
+        "twitter.com" | "mobile.twitter.com" => "x.com",
+        other => other,
+    };
+    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    parsed.query().map_or_else(
+        || format!("{canonical_host}{path}"),
+        |query| format!("{canonical_host}{path}?{}", query.to_ascii_lowercase()),
+    )
+}
+
+fn label_for_social_key(key: &str, url: &str) -> String {
+    match key.to_ascii_lowercase().as_str() {
+        "twitter" | "x" => {
+            if let Ok(parsed) = Url::parse(url)
+                && let Some(handle) = parsed
+                    .path_segments()
+                    .and_then(|mut s| s.next())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                return format!("X (@{})", handle.trim_start_matches('@'));
+            }
+            "X / Twitter".to_owned()
+        }
+        "instagram" => "Instagram".to_owned(),
+        "tumblr" => "Tumblr".to_owned(),
+        "facebook" => "Facebook".to_owned(),
+        "circlems" => "Circle.ms".to_owned(),
+        "pawoo" => "Pawoo".to_owned(),
+        "youtube" => "YouTube".to_owned(),
+        "bluesky" | "bsky" => "Bluesky".to_owned(),
+        "fanbox" => "FANBOX".to_owned(),
+        "booth" => "BOOTH".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            chars.next().map_or_else(
+                || "Link".to_owned(),
+                |first| format!("{}{}", first.to_uppercase(), chars.as_str()),
+            )
+        }
+    }
+}
+
 /// Extracts safe (`http://`/`https://`) external social links from a Pixiv [`UserProfile`].
 #[must_use]
 pub fn extract_artist_social_links(profile: &UserProfile) -> Vec<SocialLink> {
@@ -165,12 +218,23 @@ pub fn extract_artist_social_links(profile: &UserProfile) -> Vec<SocialLink> {
             url,
         });
     }
-    if let Some(url) = profile.twitter_url.as_deref().and_then(valid_http_url) {
-        let handle = profile.twitter_account.trim();
-        let label = if handle.is_empty() {
-            "X / Twitter".to_owned()
+    let twitter_handle = profile.twitter_account.trim().trim_start_matches('@');
+    let twitter_url = profile
+        .twitter_url
+        .as_deref()
+        .and_then(valid_http_url)
+        .or_else(|| {
+            (!twitter_handle.is_empty()
+                && twitter_handle
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .then(|| format!("https://x.com/{twitter_handle}"))
+        });
+    if let Some(url) = twitter_url {
+        let label = if twitter_handle.is_empty() {
+            label_for_social_key("twitter", &url)
         } else {
-            format!("@{handle}")
+            format!("X (@{twitter_handle})")
         };
         links.push(SocialLink { label, url });
     }
@@ -181,6 +245,66 @@ pub fn extract_artist_social_links(profile: &UserProfile) -> Vec<SocialLink> {
         });
     }
     links
+}
+
+#[derive(Debug, Deserialize)]
+struct WebUserAjaxEnvelope {
+    #[serde(default)]
+    error: bool,
+    #[serde(default)]
+    body: Option<WebUserAjaxBody>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WebUserAjaxBody {
+    #[serde(default)]
+    webpage: Option<String>,
+    #[serde(default)]
+    social: serde_json::Value,
+}
+
+/// Parses social network links from Pixiv's Web Ajax `/ajax/user/{id}?full=1` response.
+///
+/// # Errors
+/// Returns [`ApiError::Decode`] if the JSON envelope cannot be decoded.
+pub fn parse_web_user_social_links(body: &str) -> Result<Vec<SocialLink>, ApiError> {
+    let env: WebUserAjaxEnvelope = serde_json::from_str(body).map_err(|_| ApiError::Decode)?;
+    if env.error {
+        return Ok(Vec::new());
+    }
+    let Some(payload) = env.body else {
+        return Ok(Vec::new());
+    };
+    let mut links = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(url) = payload.webpage.as_deref().and_then(valid_http_url)
+        && seen.insert(social_url_dedup_key(&url))
+    {
+        links.push(SocialLink {
+            label: "Website".to_owned(),
+            url,
+        });
+    }
+
+    if let Some(social_map) = payload.social.as_object() {
+        for (key, value) in social_map {
+            let raw_url = value
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| value.as_str());
+            if let Some(url) = raw_url.and_then(valid_http_url)
+                && seen.insert(social_url_dedup_key(&url))
+            {
+                links.push(SocialLink {
+                    label: label_for_social_key(key, &url),
+                    url,
+                });
+            }
+        }
+    }
+
+    Ok(links)
 }
 
 impl PixivClient {
@@ -202,6 +326,27 @@ impl PixivClient {
         )
         .map_err(|_| ApiError::ProtocolViolation("failed to build user detail URL"))?;
         self.get_app_api_json(access_token, url).await
+    }
+
+    /// Fetches additional social network links (Twitter/X, Instagram, Tumblr, Facebook,
+    /// Circle.ms, etc.) from Pixiv's Web Ajax endpoint (`/ajax/user/{user_id}?full=1`).
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on URL, transport, HTTP, or JSON decode failure.
+    pub async fn user_web_social_links(
+        &self,
+        php_session_id: Option<&PhpSessionId>,
+        user_id: i64,
+    ) -> Result<Vec<SocialLink>, ApiError> {
+        let url = Url::parse(&format!(
+            "https://www.pixiv.net/ajax/user/{user_id}?full=1&lang=en"
+        ))
+        .map_err(|_| ApiError::ProtocolViolation("failed to build web user profile URL"))?;
+        let referer = format!("https://www.pixiv.net/users/{user_id}");
+        let body = self
+            .get_web_ajax_text(php_session_id, url, &referer)
+            .await?;
+        parse_web_user_social_links(&body)
     }
 
     /// Fetches whether the signed-in user follows `user_id` publicly or privately
@@ -344,7 +489,7 @@ impl PixivClient {
 mod tests {
     use super::{
         FollowDetailEnvelope, FollowState, SocialLink, UserDetail, UserProfile,
-        extract_artist_social_links,
+        extract_artist_social_links, parse_web_user_social_links, social_url_dedup_key,
     };
     use crate::pixiv::UserPreviewsPage;
 
@@ -385,12 +530,52 @@ mod tests {
                         url: "https://hana.example.com/".to_owned(),
                     },
                     SocialLink {
-                        label: "@hana_art".to_owned(),
+                        label: "X (@hana_art)".to_owned(),
                         url: "https://twitter.com/hana_art".to_owned(),
                     },
                 ]
             );
         }
+
+        // Twitter account without twitter_url falls back to https://x.com/{handle}
+        let handle_only = UserProfile {
+            twitter_account: "@sora_dev".to_owned(),
+            ..UserProfile::default()
+        };
+        assert_eq!(
+            extract_artist_social_links(&handle_only),
+            vec![SocialLink {
+                label: "X (@sora_dev)".to_owned(),
+                url: "https://x.com/sora_dev".to_owned(),
+            }]
+        );
+
+        // Web Ajax social map (and PHP empty array fallback)
+        let web_json = r#"{
+            "error": false,
+            "body": {
+                "webpage": "https://hana.example.com/",
+                "social": {
+                    "twitter": { "url": "https://twitter.com/hana_art" },
+                    "instagram": { "url": "https://www.instagram.com/hana_art/" }
+                }
+            }
+        }"#;
+        let web_links = parse_web_user_social_links(web_json);
+        assert!(web_links.is_ok());
+        if let Ok(web_links) = web_links {
+            assert_eq!(web_links.len(), 3);
+            assert!(web_links.iter().any(|l| l.label == "Instagram"));
+            assert!(web_links.iter().any(|l| l.label == "X (@hana_art)"));
+        }
+        assert_eq!(
+            parse_web_user_social_links(r#"{"error":false,"body":{"social":[]}}"#),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            social_url_dedup_key("https://twitter.com/Hana_Art/"),
+            social_url_dedup_key("https://x.com/hana_art")
+        );
 
         let follow_json = r#"{"follow_detail":{"is_followed":true,"restrict":"private"}}"#;
         let follow: Result<FollowDetailEnvelope, _> = serde_json::from_str(follow_json);

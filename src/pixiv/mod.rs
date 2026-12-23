@@ -10,7 +10,10 @@ mod runtime;
 mod search;
 mod types;
 
-pub use artist::{FollowState, UserDetail, UserWorkType, extract_artist_social_links};
+pub use artist::{
+    FollowState, SocialLink, UserDetail, UserWorkType, extract_artist_social_links,
+    social_url_dedup_key,
+};
 pub use client::PixivClient;
 pub use feeds::{FollowRestrict, RankingMode};
 pub use illust::{CommentsPage, IllustComment, extract_illust_page_urls};

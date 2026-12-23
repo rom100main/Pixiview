@@ -20,8 +20,10 @@ use gpui_kit::{
     div, img, list, px, rems,
 };
 
+use std::collections::HashSet;
+
 use super::ArtistTab;
-use crate::pixiv::{UserDetail, extract_artist_social_links};
+use crate::pixiv::{SocialLink, UserDetail, extract_artist_social_links, social_url_dedup_key};
 use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::html_text::clean_pixiv_html;
@@ -221,7 +223,34 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_artist_stats_and_links(detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
+    fn collect_artist_social_links(
+        &self,
+        detail: &UserDetail,
+        bio_links: &[crate::ui::components::html_text::CaptionLink],
+    ) -> Vec<SocialLink> {
+        let mut combined = Vec::new();
+        let mut seen = HashSet::new();
+
+        for link in extract_artist_social_links(&detail.profile)
+            .into_iter()
+            .chain(self.artist.web_socials.iter().cloned())
+        {
+            if seen.insert(social_url_dedup_key(&link.url)) {
+                combined.push(link);
+            }
+        }
+        for link in bio_links {
+            if seen.insert(social_url_dedup_key(&link.url)) {
+                combined.push(SocialLink {
+                    label: link.label.clone(),
+                    url: link.url.clone(),
+                });
+            }
+        }
+        combined
+    }
+
+    fn render_artist_stats_and_links(&self, detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
         let p = &detail.profile;
         let stats = h_flex()
             .w_full()
@@ -239,7 +268,8 @@ impl WorkspaceView {
                 row.child(format!("{} MyPixiv", p.total_mypixiv_users))
             });
 
-        let socials = extract_artist_social_links(p);
+        let bio = clean_pixiv_html(&detail.user.comment);
+        let socials = self.collect_artist_social_links(detail, &bio.links);
         let mut links_row = h_flex().w_full().flex_wrap().items_center().gap_1p5();
         for (ix, link) in socials.iter().enumerate() {
             let target = link.url.clone();
@@ -249,13 +279,13 @@ impl WorkspaceView {
                     .xsmall()
                     .icon(IconName::ExternalLink)
                     .label(link.label.clone())
+                    .tooltip(link.url.clone())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.open_url(&target);
                     })),
             );
         }
 
-        let bio = clean_pixiv_html(&detail.user.comment);
         v_flex()
             .w_full()
             .gap_2()
@@ -324,7 +354,7 @@ impl WorkspaceView {
             header = header
                 .child(Self::render_artist_banner(detail, cx))
                 .child(self.render_artist_identity_row(detail, cx))
-                .child(Self::render_artist_stats_and_links(detail, cx));
+                .child(self.render_artist_stats_and_links(detail, cx));
         } else if self.artist.detail_status.is_loading() {
             header = header.child(Self::render_artist_loading_header(cx));
         }
