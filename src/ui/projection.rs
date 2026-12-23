@@ -44,7 +44,7 @@ pub fn compute_tile_px(available_width_px: f32, gap_px: f32) -> f32 {
 ///   scroll offset and all previously measured item heights.
 /// - `new_rows < old_rows`: trims strictly from the tail `new_end..old_end`.
 #[must_use]
-pub const fn plan_list_splice(
+const fn plan_list_splice(
     header_items: usize,
     old_rows: usize,
     new_rows: usize,
@@ -64,7 +64,8 @@ pub const fn plan_list_splice(
     }
 }
 
-/// Applies [`plan_list_splice`] to `scroll` and updates `synced_rows`.
+/// Incrementally splices `scroll` and updates `synced_rows` to match `new_rows` dynamic rows
+/// after `header_items` fixed leading items, preserving scroll position and measured heights on append.
 pub fn sync_list_rows(
     scroll: &ListState,
     header_items: usize,
