@@ -2,9 +2,9 @@
 //! and a shared Tokio runtime that injects the required Pixiv `Referer` header
 //! and maintains a sharded local disk cache for allowlisted `pximg.net` image CDN hosts.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 use futures::{AsyncReadExt as _, FutureExt as _, TryStreamExt as _};
@@ -26,6 +26,157 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const SHARD_DIVISOR: u64 = 1_000_000;
 const MAX_CONCURRENT_IMAGE_FETCHES: usize = 20;
+const MAX_CACHE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+const CACHE_EVICT_BYTES: u64 = 500 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CachePruneStats {
+    deleted_files: usize,
+    deleted_bytes: u64,
+    remaining_bytes: u64,
+}
+
+struct CacheEntry {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+
+fn collect_cache_entries(dir: &Path, out: &mut Vec<CacheEntry>) {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_cache_entries(&path, out);
+        } else if meta.is_file() {
+            let is_tmp = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"));
+            if is_tmp {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            out.push(CacheEntry {
+                path,
+                size: meta.len(),
+                modified,
+            });
+        }
+    }
+}
+
+/// Checks `cache_dir` total size and, when strictly above `max_bytes`, deletes the oldest
+/// cached files until at least `evict_bytes` below `max_bytes` (`remaining <= max_bytes - evict_bytes`).
+fn prune_cache_dir(cache_dir: &Path, max_bytes: u64, evict_bytes: u64) -> CachePruneStats {
+    if !cache_dir.exists() {
+        return CachePruneStats::default();
+    }
+    let mut entries = Vec::new();
+    collect_cache_entries(cache_dir, &mut entries);
+
+    let total_bytes = entries
+        .iter()
+        .fold(0_u64, |acc, item| acc.saturating_add(item.size));
+    if total_bytes <= max_bytes {
+        return CachePruneStats {
+            deleted_files: 0,
+            deleted_bytes: 0,
+            remaining_bytes: total_bytes,
+        };
+    }
+
+    let target_bytes = max_bytes.saturating_sub(evict_bytes);
+    entries.sort_by(|a, b| {
+        a.modified
+            .cmp(&b.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let mut remaining = total_bytes;
+    let mut deleted_files = 0_usize;
+    let mut deleted_bytes = 0_u64;
+
+    for entry in entries {
+        if remaining <= target_bytes {
+            break;
+        }
+        if std::fs::remove_file(&entry.path).is_ok() {
+            remaining = remaining.saturating_sub(entry.size);
+            deleted_bytes = deleted_bytes.saturating_add(entry.size);
+            deleted_files = deleted_files.saturating_add(1);
+        }
+    }
+
+    CachePruneStats {
+        deleted_files,
+        deleted_bytes,
+        remaining_bytes: remaining,
+    }
+}
+
+struct CacheQuota {
+    tracked_bytes: AtomicU64,
+    pruning: AtomicBool,
+}
+
+impl CacheQuota {
+    const fn new() -> Self {
+        Self {
+            tracked_bytes: AtomicU64::new(0),
+            pruning: AtomicBool::new(false),
+        }
+    }
+
+    fn record_write(&'static self, cache_dir: &Path, written_bytes: usize) {
+        let added = u64::try_from(written_bytes).unwrap_or(0);
+        let new_total = self
+            .tracked_bytes
+            .fetch_add(added, Ordering::Relaxed)
+            .saturating_add(added);
+        if new_total > MAX_CACHE_BYTES {
+            self.trigger_background_prune(cache_dir.to_path_buf());
+        }
+    }
+
+    fn trigger_background_prune(&'static self, cache_dir: PathBuf) {
+        if self
+            .pruning
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(runtime) = shared_http_runtime() else {
+            self.pruning.store(false, Ordering::Release);
+            return;
+        };
+        runtime.spawn_blocking(move || {
+            let stats = prune_cache_dir(&cache_dir, MAX_CACHE_BYTES, CACHE_EVICT_BYTES);
+            self.tracked_bytes
+                .store(stats.remaining_bytes, Ordering::Relaxed);
+            if stats.deleted_files > 0 {
+                let freed_mib = stats.deleted_bytes / (1024 * 1024);
+                let remaining_mib = stats.remaining_bytes / (1024 * 1024);
+                eprintln!(
+                    "[pixiview][cache] pruned {} oldest files ({freed_mib} MiB freed, {remaining_mib} MiB remaining)",
+                    stats.deleted_files
+                );
+            }
+            self.pruning.store(false, Ordering::Release);
+        });
+    }
+}
+
+fn cache_quota() -> &'static CacheQuota {
+    static QUOTA: CacheQuota = CacheQuota::new();
+    &QUOTA
+}
 
 fn shared_http_runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<std::result::Result<tokio::runtime::Runtime, String>> =
@@ -134,7 +285,7 @@ fn content_type_for_path(path: &Path) -> HeaderValue {
     }
 }
 
-async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
+async fn write_cache_atomic(cache_root: &Path, path: &Path, bytes: &[u8]) {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent()
         && tokio::fs::create_dir_all(parent).await.is_err()
@@ -145,10 +296,12 @@ async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
     let mut tmp_name = path.as_os_str().to_os_string();
     tmp_name.push(format!(".{seq}.tmp"));
     let tmp_path = PathBuf::from(tmp_name);
-    if tokio::fs::write(&tmp_path, bytes).await.is_ok()
-        && tokio::fs::rename(&tmp_path, path).await.is_err()
-    {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+    if tokio::fs::write(&tmp_path, bytes).await.is_ok() {
+        if tokio::fs::rename(&tmp_path, path).await.is_ok() {
+            cache_quota().record_write(cache_root, bytes.len());
+        } else {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+        }
     }
 }
 
@@ -234,10 +387,10 @@ pub async fn save_pixiv_images_to_downloads(
                         .await
                         .map_err(|e| format!("Failed to read image bytes: {e}"))?
                         .to_vec();
-                    if let Some(ref path) = cached_path
+                    if let (Some(root), Some(path)) = (&cache_dir, &cached_path)
                         && !data.is_empty()
                     {
-                        write_cache_atomic(path, &data).await;
+                        write_cache_atomic(root, path, &data).await;
                     }
                     data
                 };
@@ -277,10 +430,14 @@ impl PixivHttpClient {
                 .redirect(policy)
                 .build()
         };
+        let cache_dir = default_cache_dir();
+        if let Some(ref dir) = cache_dir {
+            cache_quota().trigger_background_prune(dir.clone());
+        }
         Ok(Self {
             follow: build(redirect::Policy::limited(10))?,
             no_follow: build(redirect::Policy::none())?,
-            cache_dir: default_cache_dir(),
+            cache_dir,
             image_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_FETCHES)),
         })
     }
@@ -306,8 +463,9 @@ impl HttpClient for PixivHttpClient {
                 .or_insert_with(|| HeaderValue::from_static(PIXIV_IMAGE_USER_AGENT));
         }
 
+        let cache_root = self.cache_dir.clone();
         let cache_path = if is_pixiv_image && head.method == Method::GET {
-            self.cache_dir
+            cache_root
                 .as_deref()
                 .and_then(|dir| cache_path_for_uri(dir, &head.uri))
         } else {
@@ -345,7 +503,7 @@ impl HttpClient for PixivHttpClient {
                 .headers(head.headers)
                 .body(request_bytes);
 
-            if let Some(path) = cache_path {
+            if let (Some(root), Some(path)) = (cache_root, cache_path) {
                 let fetched = runtime
                     .spawn(async move {
                         let _permit = semaphore.acquire_owned().await;
@@ -355,7 +513,7 @@ impl HttpClient for PixivHttpClient {
                         let headers = response.headers().clone();
                         let bytes = response.bytes().await?;
                         if status.is_success() && !bytes.is_empty() {
-                            write_cache_atomic(&path, &bytes).await;
+                            write_cache_atomic(&root, &path, &bytes).await;
                         }
                         Ok::<_, reqwest::Error>((status, version, headers, bytes))
                     })
@@ -476,5 +634,55 @@ mod tests {
             super::download_filename_for_url("https://i.pximg.net/a/..evil.png", 42, 2),
             "42_p2.jpg"
         );
+    }
+
+    #[test]
+    fn prunes_oldest_cached_files_when_exceeding_max_size() {
+        use std::time::{Duration, SystemTime};
+
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let shard_a = tmp.path().join("1").join("original");
+        let shard_b = tmp.path().join("2");
+        assert!(std::fs::create_dir_all(&shard_a).is_ok());
+        assert!(std::fs::create_dir_all(&shard_b).is_ok());
+
+        let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write_sized = |path: &Path, len: usize, offset_secs: u64| {
+            let Ok(file) = std::fs::File::create(path) else {
+                return;
+            };
+            assert!(std::fs::write(path, vec![0xAB; len]).is_ok());
+            assert!(
+                file.set_modified(base_time + Duration::from_secs(offset_secs))
+                    .is_ok()
+            );
+        };
+
+        let oldest = shard_a.join("1_p0.png");
+        let second = shard_b.join("2_p0.jpg");
+        let third = shard_a.join("3_p0.png");
+        let newest = shard_b.join("4_p0.jpg");
+
+        write_sized(&oldest, 400, 10);
+        write_sized(&second, 400, 20);
+        write_sized(&third, 400, 30);
+        write_sized(&newest, 400, 40);
+
+        // Total = 1600 bytes; under max (2000) => no eviction.
+        let noop = super::prune_cache_dir(tmp.path(), 2000, 500);
+        assert_eq!(noop.deleted_files, 0);
+        assert_eq!(noop.remaining_bytes, 1600);
+
+        // Max = 1500, evict = 500 => target <= 1000 => deletes oldest two (800 bytes), leaves newest two (800 bytes).
+        let pruned = super::prune_cache_dir(tmp.path(), 1500, 500);
+        assert_eq!(pruned.deleted_files, 2);
+        assert_eq!(pruned.deleted_bytes, 800);
+        assert_eq!(pruned.remaining_bytes, 800);
+        assert!(!oldest.exists());
+        assert!(!second.exists());
+        assert!(third.exists());
+        assert!(newest.exists());
     }
 }
