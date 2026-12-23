@@ -1,40 +1,145 @@
-//! Async Pixiv OAuth, App API, and Web Ajax client backed by `reqwest`.
+//! Low-level async Pixiv HTTP transport (`reqwest`), CSRF token cache,
+//! `next_url` origin validation, and HTTP error classification.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{
     ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER,
-    USER_AGENT,
+    RETRY_AFTER, USER_AGENT,
 };
-use url::Url;
+use serde::Deserialize;
+use url::{Host, Url};
 
-use super::parse::{
-    body_snippet, classify_http_error, parse_auth_session, parse_retry_after,
-    parse_web_bookmark_tags_page, validate_app_api_next_url, validate_bookmarks_next_url,
-};
 use super::runtime::{AbortOnDrop, shared_tokio_runtime};
 use super::types::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, RefreshToken,
-    TransportErrorKind, UserPreviewsPage, WebBookmarkTagsPage,
+    AccessToken, ApiError, PhpSessionId, TransportErrorKind, deserialize_null_default,
 };
 
-const OAUTH_TOKEN_URL: &str = "https://oauth.secure.pixiv.net/auth/token";
-const BOOKMARKS_URL: &str = "https://app-api.pixiv.net/v1/user/bookmarks/illust";
-const USER_FOLLOWING_URL: &str = "https://app-api.pixiv.net/v1/user/following";
-const PIXIV_REDIRECT_URI: &str = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback";
-// Official Pixiv Android mobile client credentials used by standard PKCE clients (pixiv.ts / gppt).
-const PIXIV_CLIENT_ID: &str = "MOBrBDS8blbauoSck0ZfDbtuzpyT";
-const PIXIV_CLIENT_SECRET: &str = "lsACyCD94FhDUtGTXi3QzcFE2uU1hqtDaKeqrdwj";
+const API_HOST: &str = "app-api.pixiv.net";
+const BOOKMARKS_PATH: &str = "/v1/user/bookmarks/illust";
 const PIXIV_USER_AGENT: &str = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)";
 const PIXIV_WEB_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Validates that a `next_url` returned by Pixiv's App API points strictly to `https://app-api.pixiv.net`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or origin checks.
+pub fn validate_app_api_next_url(raw: &str) -> Result<Url, ApiError> {
+    let url = Url::parse(raw).map_err(|_| ApiError::ProtocolViolation("invalid next_url"))?;
+    let valid_host =
+        matches!(url.host(), Some(Host::Domain(host)) if host.eq_ignore_ascii_case(API_HOST));
+    if url.scheme() != "https"
+        || !valid_host
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !url.path().starts_with('/')
+    {
+        return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
+    }
+    Ok(url)
+}
+
+/// Validates that a `next_url` returned by Pixiv's bookmark API points
+/// strictly to `https://app-api.pixiv.net/v1/user/bookmarks/illust`.
+///
+/// # Errors
+/// Returns [`ApiError::ProtocolViolation`] if the URL fails scheme, host, or path checks.
+pub fn validate_bookmarks_next_url(raw: &str) -> Result<Url, ApiError> {
+    let url = validate_app_api_next_url(raw)?;
+    if url.path() != BOOKMARKS_PATH {
+        return Err(ApiError::ProtocolViolation("unexpected next_url origin"));
+    }
+    Ok(url)
+}
+
+pub fn body_snippet(body: &str) -> String {
+    let trimmed = body.trim();
+    let mut snippet: String = trimmed.chars().take(500).collect();
+    if trimmed.chars().count() > 500 {
+        snippet.push('…');
+    }
+    snippet
+}
+
+pub fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    let seconds = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
+
+#[derive(Debug, Deserialize)]
+struct PixivErrorEnvelope {
+    error: Option<PixivErrorBody>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PixivErrorBody {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    user_message: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    message: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    reason: String,
+}
+
+fn extract_error_detail(body: &str) -> Option<String> {
+    let envelope: PixivErrorEnvelope = serde_json::from_str(body).ok()?;
+    let err = envelope.error?;
+    for candidate in [&err.message, &err.user_message, &err.reason] {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+pub(super) fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+fn is_pixiv_oauth_error(text: &str) -> bool {
+    contains_ascii_ci(text, "oauth")
+        || contains_ascii_ci(text, "invalid_grant")
+        || contains_ascii_ci(text, "invalid_token")
+        || contains_ascii_ci(text, "access token")
+}
+
+fn is_pixiv_rate_limit_error(text: &str) -> bool {
+    contains_ascii_ci(text, "rate limit") || contains_ascii_ci(text, "too many requests")
+}
+
+/// Classifies a non-2xx Pixiv HTTP response, handling Pixiv App API quirks
+/// where expired OAuth tokens and rate limits are frequently returned as HTTP `400`/`403`.
+#[must_use]
+pub fn classify_http_error(status: u16, retry_after: Option<Duration>, body: &str) -> ApiError {
+    let detail = extract_error_detail(body);
+    let inspect = detail.as_deref().unwrap_or(body);
+
+    if status == 401 || (status == 400 && is_pixiv_oauth_error(inspect)) {
+        return ApiError::Unauthorized;
+    }
+    if status == 429 || (matches!(status, 400 | 403) && is_pixiv_rate_limit_error(inspect)) {
+        return ApiError::RateLimited { retry_after };
+    }
+    match status {
+        403 => ApiError::Forbidden,
+        404 => ApiError::NotFound,
+        code => ApiError::HttpStatus { code, detail },
+    }
+}
 
 /// Async Pixiv HTTP client for OAuth, App API, and Web Ajax operations.
 #[derive(Clone)]
 pub struct PixivClient {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     web_http: reqwest::Client,
     csrf_token: Arc<Mutex<Option<String>>>,
 }
@@ -93,144 +198,6 @@ impl PixivClient {
         if let Ok(mut guard) = self.csrf_token.lock() {
             *guard = None;
         }
-    }
-
-    async fn post_oauth_form(
-        &self,
-        params: Vec<(&'static str, String)>,
-    ) -> Result<AuthSession, ApiError> {
-        let runtime = shared_tokio_runtime()?;
-        let client = self.http.clone();
-
-        let (status, retry_after, body) = AbortOnDrop(runtime.handle().spawn(async move {
-            let response = client
-                .post(OAUTH_TOKEN_URL)
-                .form(&params)
-                .send()
-                .await
-                .map_err(|error| {
-                    eprintln!("[pixiview][oauth] POST {OAUTH_TOKEN_URL} transport error: {error}");
-                    ApiError::from_reqwest(&error)
-                })?;
-            let status = response.status().as_u16();
-            let retry_after = parse_retry_after(response.headers());
-            let body = response
-                .text()
-                .await
-                .map_err(|error| ApiError::from_reqwest(&error))?;
-            Ok::<_, ApiError>((status, retry_after, body))
-        }))
-        .await
-        .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
-
-        if !(200..300).contains(&status) {
-            eprintln!(
-                "[pixiview][oauth] POST {OAUTH_TOKEN_URL} -> HTTP {status} (retry_after={retry_after:?}) body={}",
-                body_snippet(&body)
-            );
-        }
-        if status == 400 || status == 401 {
-            return Err(ApiError::Unauthorized);
-        }
-        if !(200..300).contains(&status) {
-            return Err(classify_http_error(status, retry_after, &body));
-        }
-
-        parse_auth_session(&body)
-    }
-
-    /// Exchanges an `OAuth2` PKCE authorization `code` and `code_verifier` for tokens.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] if the network call, HTTP status, or JSON decoding fails.
-    pub async fn exchange_authorization_code(
-        &self,
-        code: &str,
-        code_verifier: &str,
-    ) -> Result<AuthSession, ApiError> {
-        let params = vec![
-            ("client_id", PIXIV_CLIENT_ID.to_owned()),
-            ("client_secret", PIXIV_CLIENT_SECRET.to_owned()),
-            ("grant_type", "authorization_code".to_owned()),
-            ("code", code.to_owned()),
-            ("code_verifier", code_verifier.to_owned()),
-            ("redirect_uri", PIXIV_REDIRECT_URI.to_owned()),
-            ("include_policy", "true".to_owned()),
-        ];
-        self.post_oauth_form(params).await
-    }
-
-    /// Refreshes an expired or startup Pixiv session using a saved refresh token.
-    ///
-    /// # Errors
-    /// Returns [`ApiError::Unauthorized`] if the refresh token was revoked, or another [`ApiError`].
-    pub async fn refresh_session(
-        &self,
-        refresh_token: &RefreshToken,
-    ) -> Result<AuthSession, ApiError> {
-        let params = vec![
-            ("client_id", PIXIV_CLIENT_ID.to_owned()),
-            ("client_secret", PIXIV_CLIENT_SECRET.to_owned()),
-            ("grant_type", "refresh_token".to_owned()),
-            ("refresh_token", refresh_token.as_str().to_owned()),
-            ("include_policy", "true".to_owned()),
-        ];
-        self.post_oauth_form(params).await
-    }
-
-    /// Fetches a single page of bookmarked illustrations for `user_id` and `restrict`,
-    /// or follows a validated Pixiv `next_url` pagination cursor.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
-    pub async fn bookmarks_page(
-        &self,
-        access_token: &AccessToken,
-        user_id: i64,
-        restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> Result<BookmarkPage, ApiError> {
-        let url = if let Some(raw) = next_url {
-            validate_bookmarks_next_url(raw)?
-        } else {
-            Url::parse_with_params(
-                BOOKMARKS_URL,
-                [
-                    ("user_id", user_id.to_string()),
-                    ("restrict", restrict.as_api_str().to_owned()),
-                ],
-            )
-            .map_err(|_| ApiError::ProtocolViolation("failed to build bookmarks URL"))?
-        };
-        self.get_app_api_json(access_token, url).await
-    }
-
-    /// Fetches a single page of users followed by `user_id` (`public` or `private`),
-    /// or follows a validated Pixiv `next_url` pagination cursor.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
-    pub async fn user_following_page(
-        &self,
-        access_token: &AccessToken,
-        user_id: i64,
-        restrict: BookmarkRestrict,
-        next_url: Option<&str>,
-    ) -> Result<UserPreviewsPage, ApiError> {
-        let url = if let Some(raw) = next_url {
-            validate_app_api_next_url(raw)?
-        } else {
-            Url::parse_with_params(
-                USER_FOLLOWING_URL,
-                [
-                    ("filter", "for_android".to_owned()),
-                    ("user_id", user_id.to_string()),
-                    ("restrict", restrict.as_api_str().to_owned()),
-                ],
-            )
-            .map_err(|_| ApiError::ProtocolViolation("failed to build following URL"))?
-        };
-        self.get_app_api_json(access_token, url).await
     }
 
     pub(super) async fn get_app_api_json<T: serde::de::DeserializeOwned>(
@@ -329,44 +296,6 @@ impl PixivClient {
         }
 
         Ok(())
-    }
-
-    /// Fetches up to `limit` (100) bookmarked illustrations and their inline user-added `bookmarkTags`
-    /// from Pixiv's Web Ajax endpoint using the `PHPSESSID` web cookie.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on transport failure, expired cookie (`Unauthorized`), rate limit,
-    /// HTTP status error, or JSON decode failure.
-    pub async fn web_bookmark_tags_page(
-        &self,
-        php_session_id: &PhpSessionId,
-        user_id: i64,
-        restrict: BookmarkRestrict,
-        offset: usize,
-        limit: usize,
-    ) -> Result<WebBookmarkTagsPage, ApiError> {
-        let rest = match restrict {
-            BookmarkRestrict::Public => "show",
-            BookmarkRestrict::Private => "hide",
-        };
-        let base = format!("https://www.pixiv.net/ajax/user/{user_id}/illusts/bookmarks");
-        let url = Url::parse_with_params(
-            &base,
-            [
-                ("tag", String::new()),
-                ("offset", offset.to_string()),
-                ("limit", limit.to_string()),
-                ("rest", rest.to_owned()),
-                ("lang", "en".to_owned()),
-            ],
-        )
-        .map_err(|_| ApiError::ProtocolViolation("failed to build web bookmarks URL"))?;
-
-        let referer = format!("https://www.pixiv.net/users/{user_id}/bookmarks/artworks");
-        let body = self
-            .get_web_ajax_text(Some(php_session_id), url, &referer)
-            .await?;
-        parse_web_bookmark_tags_page(&body)
     }
 
     pub(super) async fn get_web_ajax_text(
@@ -476,5 +405,70 @@ impl PixivClient {
         }
 
         Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ApiError, classify_http_error, validate_bookmarks_next_url};
+
+    #[test]
+    fn validates_bookmarks_next_url_origin_and_path() {
+        assert!(
+            validate_bookmarks_next_url(
+                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=42"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "http://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=42"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "https://evil.example/v1/user/bookmarks/illust?max_bookmark_id=42"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url("https://app-api.pixiv.net/v1/user/detail?user_id=1")
+                .is_err()
+        );
+        assert!(
+            validate_bookmarks_next_url(
+                "https://app-api.pixiv.net:8443/v1/user/bookmarks/illust?user_id=1"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn classifies_pixiv_400_oauth_and_rate_limit_responses() {
+        let oauth_400 = r#"{"error":{"user_message":"","message":"Error occurred at the OAuth process. Please check your Access Token to fix this. Error Message: invalid_grant"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, oauth_400),
+            ApiError::Unauthorized
+        );
+
+        let rate_limit_400 = r#"{"error":{"user_message":"","message":"Rate Limit"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, rate_limit_400),
+            ApiError::RateLimited { retry_after: None }
+        );
+        assert_eq!(
+            classify_http_error(403, None, rate_limit_400),
+            ApiError::RateLimited { retry_after: None }
+        );
+
+        let generic_400 = r#"{"error":{"user_message":"","message":"invalid parameter"}}"#;
+        assert_eq!(
+            classify_http_error(400, None, generic_400),
+            ApiError::HttpStatus {
+                code: 400,
+                detail: Some("invalid parameter".to_owned()),
+            }
+        );
     }
 }

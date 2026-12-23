@@ -1,8 +1,7 @@
 //! Pixiv App API browse endpoints: Home discovery, Rankings (14 modes), and Following feed.
 use url::Url;
 
-use super::client::PixivClient;
-use super::parse::validate_app_api_next_url;
+use super::client::{PixivClient, validate_app_api_next_url};
 use super::types::{AccessToken, ApiError, BookmarkPage};
 
 const RECOMMENDED_URL: &str = "https://app-api.pixiv.net/v1/illust/recommended";

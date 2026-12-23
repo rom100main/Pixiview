@@ -1,18 +1,38 @@
-//! Pixiv Artist Profile APIs: `/v1/user/detail`, `/v1/user/follow/detail`,
+//! Pixiv Artist & User APIs: `/v1/user/detail`, `/v1/user/follow/detail`,
+//! `/v1/user/follow/{add,delete}`, `/v1/user/following`, `/v1/user/illusts`,
 //! `/v1/user/related`, follow state transitions, and validated social links extraction.
 use serde::Deserialize;
 use url::Url;
 
-use super::client::PixivClient;
-use super::parse::validate_app_api_next_url;
+use super::client::{PixivClient, validate_app_api_next_url};
 use super::types::{
-    AccessToken, ApiError, PixivUserProfileImages, UserPreviewsPage, deserialize_i64_or_string,
-    deserialize_null_default,
+    AccessToken, ApiError, BookmarkPage, BookmarkRestrict, PixivUserProfileImages,
+    UserPreviewsPage, deserialize_i64_or_string, deserialize_null_default,
 };
 
 const USER_DETAIL_URL: &str = "https://app-api.pixiv.net/v1/user/detail";
 const USER_FOLLOW_DETAIL_URL: &str = "https://app-api.pixiv.net/v1/user/follow/detail";
+const USER_FOLLOW_ADD_URL: &str = "https://app-api.pixiv.net/v1/user/follow/add";
+const USER_FOLLOW_DELETE_URL: &str = "https://app-api.pixiv.net/v1/user/follow/delete";
+const USER_FOLLOWING_URL: &str = "https://app-api.pixiv.net/v1/user/following";
+const USER_ILLUSTS_URL: &str = "https://app-api.pixiv.net/v1/user/illusts";
 const USER_RELATED_URL: &str = "https://app-api.pixiv.net/v1/user/related";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserWorkType {
+    Illust,
+    Manga,
+}
+
+impl UserWorkType {
+    #[must_use]
+    pub const fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Illust => "illust",
+            Self::Manga => "manga",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct UserDetailUser {
@@ -224,6 +244,99 @@ impl PixivClient {
             .map_err(|_| ApiError::ProtocolViolation("failed to build user related URL"))?
         };
         self.get_app_api_json(access_token, url).await
+    }
+
+    /// Fetches a single page of users followed by `user_id` (`public` or `private`),
+    /// or follows a validated Pixiv `next_url` pagination cursor.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on invalid `next_url`, transport failure, HTTP error, or JSON decode failure.
+    pub async fn user_following_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+        next_url: Option<&str>,
+    ) -> Result<UserPreviewsPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_app_api_next_url(raw)?
+        } else {
+            Url::parse_with_params(
+                USER_FOLLOWING_URL,
+                [
+                    ("filter", "for_android".to_owned()),
+                    ("user_id", user_id.to_string()),
+                    ("restrict", restrict.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build following URL"))?
+        };
+        self.get_app_api_json(access_token, url).await
+    }
+
+    /// Fetches a page of an artist's works (`/v1/user/illusts?type=illust|manga`), or follows `next_url`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on URL, transport, HTTP, or JSON decode failure.
+    pub async fn user_illusts_page(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        work_type: UserWorkType,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_app_api_next_url(raw)?
+        } else {
+            Url::parse_with_params(
+                USER_ILLUSTS_URL,
+                [
+                    ("filter", "for_android".to_owned()),
+                    ("user_id", user_id.to_string()),
+                    ("type", work_type.as_api_str().to_owned()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build user illusts URL"))?
+        };
+        self.get_app_api_json(access_token, url).await
+    }
+
+    /// Follows a Pixiv artist (`public` or `private`) via `POST /v1/user/follow/add`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on transport or HTTP failure.
+    pub async fn follow_user(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+        restrict: BookmarkRestrict,
+    ) -> Result<(), ApiError> {
+        self.post_app_api_form(
+            access_token,
+            USER_FOLLOW_ADD_URL,
+            vec![
+                ("user_id", user_id.to_string()),
+                ("restrict", restrict.as_api_str().to_owned()),
+            ],
+        )
+        .await
+    }
+
+    /// Unfollows a Pixiv artist via `POST /v1/user/follow/delete`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on transport or HTTP failure.
+    pub async fn unfollow_user(
+        &self,
+        access_token: &AccessToken,
+        user_id: i64,
+    ) -> Result<(), ApiError> {
+        self.post_app_api_form(
+            access_token,
+            USER_FOLLOW_DELETE_URL,
+            vec![("user_id", user_id.to_string())],
+        )
+        .await
     }
 }
 

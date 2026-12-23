@@ -1,7 +1,7 @@
 //! Pixiv Web Ajax tag/Pixpedia search response types and tolerant parser.
 use std::collections::HashMap;
 
-use super::types::ApiError;
+use super::super::types::ApiError;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PixpediaInfo {

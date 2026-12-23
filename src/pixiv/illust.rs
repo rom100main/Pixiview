@@ -1,33 +1,21 @@
-//! Pixiv Illustration Detail helpers: multi-page URL extraction, artist neighbor works,
-//! comments pagination, user works pagination, and Web Ajax Like (いいね).
+//! Pixiv Illustration Detail APIs: `/v1/illust/detail`, full-resolution/multi-page URL
+//! extraction, artist neighbor works, comments pagination, and Web Ajax Like (いいね).
 use serde::Deserialize;
 use url::Url;
 
-use super::client::PixivClient;
-use super::parse::validate_app_api_next_url;
+use super::client::{PixivClient, validate_app_api_next_url};
 use super::types::{
-    AccessToken, ApiError, BookmarkPage, PhpSessionId, PixivIllust, PixivUser,
-    deserialize_i64_or_string, deserialize_null_default,
+    AccessToken, ApiError, PhpSessionId, PixivIllust, PixivUser, deserialize_i64_or_string,
+    deserialize_null_default,
 };
 
+const ILLUST_DETAIL_URL: &str = "https://app-api.pixiv.net/v1/illust/detail";
 const ILLUST_COMMENTS_URL: &str = "https://app-api.pixiv.net/v3/illust/comments";
-const USER_ILLUSTS_URL: &str = "https://app-api.pixiv.net/v1/user/illusts";
 const WEB_LIKE_URL: &str = "https://www.pixiv.net/ajax/illusts/like";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UserWorkType {
-    Illust,
-    Manga,
-}
-
-impl UserWorkType {
-    #[must_use]
-    pub const fn as_api_str(self) -> &'static str {
-        match self {
-            Self::Illust => "illust",
-            Self::Manga => "manga",
-        }
-    }
+#[derive(Debug, Deserialize)]
+struct IllustDetailEnvelope {
+    illust: PixivIllust,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -157,6 +145,27 @@ pub fn extract_csrf_token(html: &str) -> Option<String> {
 }
 
 impl PixivClient {
+    /// Fetches complete metadata for a single illustration (`/v1/illust/detail`).
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on transport, HTTP, or JSON decode failure.
+    pub async fn illust_detail(
+        &self,
+        access_token: &AccessToken,
+        illust_id: i64,
+    ) -> Result<PixivIllust, ApiError> {
+        let url = Url::parse_with_params(
+            ILLUST_DETAIL_URL,
+            [
+                ("filter", "for_android".to_owned()),
+                ("illust_id", illust_id.to_string()),
+            ],
+        )
+        .map_err(|_| ApiError::ProtocolViolation("failed to build illust detail URL"))?;
+        let env: IllustDetailEnvelope = self.get_app_api_json(access_token, url).await?;
+        Ok(env.illust)
+    }
+
     /// Fetches a page of comments for `illust_id` (`/v3/illust/comments`), or follows `next_url`.
     ///
     /// # Errors
@@ -172,33 +181,6 @@ impl PixivClient {
         } else {
             Url::parse_with_params(ILLUST_COMMENTS_URL, [("illust_id", illust_id.to_string())])
                 .map_err(|_| ApiError::ProtocolViolation("failed to build comments URL"))?
-        };
-        self.get_app_api_json(access_token, url).await
-    }
-
-    /// Fetches a page of an artist's works (`/v1/user/illusts?type=illust|manga`), or follows `next_url`.
-    ///
-    /// # Errors
-    /// Returns [`ApiError`] on URL, transport, HTTP, or JSON decode failure.
-    pub async fn user_illusts_page(
-        &self,
-        access_token: &AccessToken,
-        user_id: i64,
-        work_type: UserWorkType,
-        next_url: Option<&str>,
-    ) -> Result<BookmarkPage, ApiError> {
-        let url = if let Some(raw) = next_url {
-            validate_app_api_next_url(raw)?
-        } else {
-            Url::parse_with_params(
-                USER_ILLUSTS_URL,
-                [
-                    ("filter", "for_android".to_owned()),
-                    ("user_id", user_id.to_string()),
-                    ("type", work_type.as_api_str().to_owned()),
-                ],
-            )
-            .map_err(|_| ApiError::ProtocolViolation("failed to build user illusts URL"))?
         };
         self.get_app_api_json(access_token, url).await
     }
