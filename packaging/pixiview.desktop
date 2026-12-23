@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pixiview
+Comment=A desktop Pixiv explorer and bookmark organizer
+Exec=pixiview
+Icon=pixiview
+StartupWMClass=pixiview
+Terminal=false
+Categories=Graphics;Viewer;Network;
