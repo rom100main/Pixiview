@@ -10,6 +10,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
+    input::Input,
     scroll::Scrollbar,
     spinner::Spinner,
     v_flex,
@@ -296,6 +297,49 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_editor_tag_filter_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let trimmed = self.editor.tag_query.trim();
+        let at_limit = self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS;
+        let already_selected = !trimmed.is_empty()
+            && self
+                .editor
+                .selected_tags
+                .iter()
+                .any(|existing| existing == trimmed);
+        let add_disabled = trimmed.is_empty() || at_limit || already_selected;
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.editor_tag_input).small().cleanable(true)),
+            )
+            .child(
+                Button::new("editor-add-custom-tag")
+                    .outline()
+                    .small()
+                    .flex_shrink_0()
+                    .icon(IconName::Plus)
+                    .disabled(add_disabled)
+                    .tooltip(if at_limit {
+                        "Maximum 10 tags reached"
+                    } else if already_selected {
+                        "Tag already added"
+                    } else {
+                        "Add tag (Enter)"
+                    })
+                    .accessibility_label("Add tag")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_editor_tag_input(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::ui) fn render_right_sidebar(&self, cx: &Context<Self>) -> AnyElement {
         let mut panel = v_flex()
             .w(px(RIGHT_SIDEBAR_PX))
@@ -344,6 +388,7 @@ impl WorkspaceView {
         let row_count = self.editor.rows.len();
         panel
             .child(self.render_editor_illust_header(illust, cx))
+            .child(self.render_editor_tag_filter_bar(cx))
             .child(
                 div()
                     .relative()

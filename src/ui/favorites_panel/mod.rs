@@ -4,7 +4,7 @@ mod view;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui_kit::{Context, Task, UniformListScrollHandle};
+use gpui_kit::{Context, Task, UniformListScrollHandle, Window};
 
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
@@ -37,17 +37,19 @@ fn clean_translation(name: &str, translated: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Builds the ordered tag editor list:
-/// 1. Currently selected bookmark tags pinned at the top (with `−`).
-/// 2. Empty spacer row + Section 1: remaining illustration tags (with `+`).
-/// 3. Empty spacer row + Section 2: remaining user bookmark tags ordered most-to-least (with `+`).
-#[must_use]
-pub fn build_editor_tag_rows(
-    selected: &[String],
-    illust_tags: &[(String, Option<String>)],
-    user_tags: &[(String, Option<String>, u64)],
-) -> Vec<EditorTagRow> {
-    let mut translations: HashMap<&str, &str> = HashMap::new();
+fn matches_tag_query(name: &str, translated: Option<&str>, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    name.to_lowercase().contains(query_lower)
+        || translated.is_some_and(|en| en.to_lowercase().contains(query_lower))
+}
+
+fn collect_translations<'a>(
+    illust_tags: &'a [(String, Option<String>)],
+    user_tags: &'a [(String, Option<String>, u64)],
+) -> HashMap<&'a str, &'a str> {
+    let mut translations: HashMap<&'a str, &'a str> = HashMap::new();
     for (name, translated) in illust_tags {
         if let Some(en) = translated
             .as_deref()
@@ -66,6 +68,23 @@ pub fn build_editor_tag_rows(
             translations.entry(name.trim()).or_insert(en);
         }
     }
+    translations
+}
+
+/// Builds the ordered tag editor list filtered by `query` (case-insensitive substring match on
+/// tag name or English translation):
+/// 1. Currently selected bookmark tags pinned at the top (with `−`).
+/// 2. Empty spacer row + Section 1: remaining illustration tags (with `+`).
+/// 3. Empty spacer row + Section 2: remaining user bookmark tags ordered most-to-least (with `+`).
+#[must_use]
+pub fn build_editor_tag_rows(
+    selected: &[String],
+    illust_tags: &[(String, Option<String>)],
+    user_tags: &[(String, Option<String>, u64)],
+    query: &str,
+) -> Vec<EditorTagRow> {
+    let translations = collect_translations(illust_tags, user_tags);
+    let query_lower = query.trim().to_lowercase();
 
     let mut rows = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
@@ -81,27 +100,31 @@ pub fn build_editor_tag_rows(
         right_label: Some(format!("{}/{MAX_BOOKMARK_TAGS}", selected_clean.len())),
     });
     for trimmed in selected_clean {
-        rows.push(EditorTagRow::Tag {
-            name: trimmed.to_owned(),
-            translated_name: clean_translation(trimmed, translations.get(trimmed).copied()),
-            count: None,
-            selected: true,
-        });
+        let translated_name = clean_translation(trimmed, translations.get(trimmed).copied());
+        if matches_tag_query(trimmed, translated_name.as_deref(), &query_lower) {
+            rows.push(EditorTagRow::Tag {
+                name: trimmed.to_owned(),
+                translated_name,
+                count: None,
+                selected: true,
+            });
+        }
     }
 
     let remaining_illust: Vec<(&str, Option<String>)> = illust_tags
         .iter()
         .filter_map(|(name, translated)| {
             let trimmed = name.trim();
-            (!trimmed.is_empty() && seen.insert(trimmed)).then(|| {
-                let en = clean_translation(
-                    trimmed,
-                    translated
-                        .as_deref()
-                        .or_else(|| translations.get(trimmed).copied()),
-                );
-                (trimmed, en)
-            })
+            if trimmed.is_empty() || !seen.insert(trimmed) {
+                return None;
+            }
+            let en = clean_translation(
+                trimmed,
+                translated
+                    .as_deref()
+                    .or_else(|| translations.get(trimmed).copied()),
+            );
+            matches_tag_query(trimmed, en.as_deref(), &query_lower).then_some((trimmed, en))
         })
         .collect();
     if !remaining_illust.is_empty() {
@@ -124,15 +147,16 @@ pub fn build_editor_tag_rows(
         .iter()
         .filter_map(|(name, translated, count)| {
             let trimmed = name.trim();
-            (!trimmed.is_empty() && seen.insert(trimmed)).then(|| {
-                let en = clean_translation(
-                    trimmed,
-                    translated
-                        .as_deref()
-                        .or_else(|| translations.get(trimmed).copied()),
-                );
-                (trimmed, en, *count)
-            })
+            if trimmed.is_empty() || !seen.insert(trimmed) {
+                return None;
+            }
+            let en = clean_translation(
+                trimmed,
+                translated
+                    .as_deref()
+                    .or_else(|| translations.get(trimmed).copied()),
+            );
+            matches_tag_query(trimmed, en.as_deref(), &query_lower).then_some((trimmed, en, *count))
         })
         .collect();
     if !remaining_user.is_empty() {
@@ -160,6 +184,7 @@ pub struct BookmarkEditorState {
     pub is_bookmarked: bool,
     pub restrict: BookmarkRestrict,
     pub selected_tags: Vec<String>,
+    pub tag_query: String,
     pub user_tags: Arc<[(String, Option<String>, u64)]>,
     pub rows: Arc<[EditorTagRow]>,
     pub loading: bool,
@@ -179,6 +204,7 @@ impl Default for BookmarkEditorState {
             is_bookmarked: false,
             restrict: BookmarkRestrict::Public,
             selected_tags: Vec::new(),
+            tag_query: String::new(),
             user_tags: Arc::from([]),
             rows: Arc::from([]),
             loading: false,
@@ -205,6 +231,7 @@ impl BookmarkEditorState {
             &self.selected_tags,
             &illust_tags,
             &self.user_tags,
+            &self.tag_query,
         ));
     }
 
@@ -216,6 +243,7 @@ impl BookmarkEditorState {
         self.illust = None;
         self.is_bookmarked = false;
         self.selected_tags.clear();
+        self.tag_query.clear();
         self.rows = Arc::from([]);
         self.loading = false;
         self.saving = false;
@@ -408,6 +436,41 @@ impl WorkspaceView {
         }));
     }
 
+    pub(in crate::ui) fn submit_editor_tag_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.illust.is_none() {
+            return;
+        }
+        let trimmed = self.editor.tag_query.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let already_selected = self
+            .editor
+            .selected_tags
+            .iter()
+            .any(|existing| existing == &trimmed);
+        if !already_selected && self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS {
+            return;
+        }
+        if !already_selected {
+            self.editor.selected_tags.insert(0, trimmed);
+            self.editor.is_bookmarked = true;
+        }
+        self.editor.tag_query.clear();
+        self.editor_tag_input
+            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        self.editor.rebuild_rows();
+        if already_selected {
+            cx.notify();
+        } else {
+            self.persist_editor_bookmark(cx);
+        }
+    }
+
     pub(super) fn toggle_editor_tag(&mut self, tag_name: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
             .editor
@@ -586,7 +649,7 @@ mod tests {
             ("wallpaper".to_owned(), Some("wallpaper".to_owned()), 10),
         ];
 
-        let rows = build_editor_tag_rows(&selected, &illust_tags, &user_tags);
+        let rows = build_editor_tag_rows(&selected, &illust_tags, &user_tags, "");
         assert_eq!(
             rows,
             vec![
@@ -626,6 +689,53 @@ mod tests {
                     name: "wallpaper".to_owned(),
                     translated_name: None,
                     count: Some(10),
+                    selected: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn filtering_editor_tag_rows_matches_name_and_translation_and_keeps_total_count() {
+        let selected = vec!["fav".to_owned(), "風景".to_owned()];
+        let illust_tags = vec![
+            ("風景".to_owned(), Some("scenery".to_owned())),
+            ("空".to_owned(), Some("sky".to_owned())),
+        ];
+        let user_tags = vec![
+            ("fav".to_owned(), None, 50),
+            ("skyline".to_owned(), None, 12),
+            ("wallpaper".to_owned(), None, 10),
+        ];
+
+        let rows = build_editor_tag_rows(&selected, &illust_tags, &user_tags, "SKY");
+        assert_eq!(
+            rows,
+            vec![
+                EditorTagRow::SectionHeader {
+                    title: "SELECTED TAGS",
+                    right_label: Some("2/10".to_owned()),
+                },
+                EditorTagRow::Spacer,
+                EditorTagRow::SectionHeader {
+                    title: "ILLUSTRATION TAGS",
+                    right_label: None,
+                },
+                EditorTagRow::Tag {
+                    name: "空".to_owned(),
+                    translated_name: Some("sky".to_owned()),
+                    count: None,
+                    selected: false,
+                },
+                EditorTagRow::Spacer,
+                EditorTagRow::SectionHeader {
+                    title: "YOUR TAGS",
+                    right_label: None,
+                },
+                EditorTagRow::Tag {
+                    name: "skyline".to_owned(),
+                    translated_name: None,
+                    count: Some(12),
                     selected: false,
                 },
             ]

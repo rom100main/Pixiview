@@ -124,6 +124,7 @@ pub struct WorkspaceView {
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
+    editor_tag_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
     following_scroll: UniformListScrollHandle,
     tag_list_scroll: UniformListScrollHandle,
@@ -152,6 +153,8 @@ impl WorkspaceView {
         let tag_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter tags (Japanese or English)…")
         });
+        let editor_tag_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
 
         let sort_labels: Vec<&'static str> =
             SortOrder::ALL.iter().map(|sort| sort.label()).collect();
@@ -163,9 +166,17 @@ impl WorkspaceView {
         let search_sub = cx.subscribe_in(&search_input, window, Self::on_search_input_event);
         let tag_search_sub =
             cx.subscribe_in(&tag_search_input, window, Self::on_tag_search_input_event);
+        let editor_tag_sub =
+            cx.subscribe_in(&editor_tag_input, window, Self::on_editor_tag_input_event);
         let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
         let (search_controls, search_subs) = SearchControls::new(window, cx);
-        let mut subscriptions = vec![global_search_sub, search_sub, tag_search_sub, sort_sub];
+        let mut subscriptions = vec![
+            global_search_sub,
+            search_sub,
+            tag_search_sub,
+            editor_tag_sub,
+            sort_sub,
+        ];
         subscriptions.extend(search_subs);
 
         Self {
@@ -185,6 +196,7 @@ impl WorkspaceView {
             global_search_input,
             search_input,
             tag_search_input,
+            editor_tag_input,
             sort_select,
             following_scroll: UniformListScrollHandle::new(),
             tag_list_scroll: UniformListScrollHandle::new(),
@@ -334,6 +346,30 @@ impl WorkspaceView {
                 self.browse.filter.tag_search_query = value;
                 self.apply_tag_search(cx);
             }
+        }
+    }
+
+    fn on_editor_tag_input_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = input.read(cx).value().to_string();
+        match event {
+            InputEvent::Change => {
+                if self.editor.tag_query != value {
+                    self.editor.tag_query = value;
+                    self.editor.rebuild_rows();
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => {
+                self.editor.tag_query = value;
+                self.submit_editor_tag_input(window, cx);
+            }
+            _ => {}
         }
     }
 
