@@ -311,6 +311,23 @@ impl WorkspaceView {
         self.load_remote_feed(FeedKind::Rankings, false, cx);
     }
 
+    pub(in crate::ui) fn select_ranking_scope_and_mode(
+        &mut self,
+        r18: bool,
+        mode: RankingMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.feeds.ranking_r18 == r18
+            && self.feeds.ranking_mode == mode
+            && self.feeds.rankings.loaded_once
+        {
+            return;
+        }
+        self.feeds.ranking_r18 = r18;
+        self.feeds.ranking_mode = mode;
+        self.load_remote_feed(FeedKind::Rankings, false, cx);
+    }
+
     pub(in crate::ui) fn select_ranking_r18(&mut self, r18: bool, cx: &mut Context<Self>) {
         if self.feeds.ranking_r18 == r18 {
             return;

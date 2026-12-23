@@ -119,6 +119,40 @@ pub fn init_shortcuts(cx: &mut App) {
     cx.bind_keys(shortcut_bindings());
 }
 
+fn step_ranking_tab(r18: bool, mode: RankingMode, forward: bool) -> Option<(bool, RankingMode)> {
+    let modes = if r18 {
+        RankingMode::R18
+    } else {
+        RankingMode::GENERAL
+    };
+    let pos = modes.iter().position(|&m| m == mode).unwrap_or(0);
+    if forward {
+        if let Some(&next) = modes.get(pos.saturating_add(1)) {
+            return Some((r18, next));
+        }
+        let next_r18 = !r18;
+        let other = if next_r18 {
+            RankingMode::R18
+        } else {
+            RankingMode::GENERAL
+        };
+        other.first().copied().map(|first| (next_r18, first))
+    } else {
+        if let Some(prev_ix) = pos.checked_sub(1)
+            && let Some(&prev) = modes.get(prev_ix)
+        {
+            return Some((r18, prev));
+        }
+        let next_r18 = !r18;
+        let other = if next_r18 {
+            RankingMode::R18
+        } else {
+            RankingMode::GENERAL
+        };
+        other.last().copied().map(|last| (next_r18, last))
+    }
+}
+
 fn step_slice_index(current: usize, len: usize, forward: bool) -> Option<usize> {
     if len <= 1 {
         return None;
@@ -966,17 +1000,11 @@ impl WorkspaceView {
                 }
             }
             Page::Rankings => {
-                let modes = if self.feeds.ranking_r18 {
-                    RankingMode::R18
-                } else {
-                    RankingMode::GENERAL
-                };
-                if let Some(pos) = modes.iter().position(|&m| m == self.feeds.ranking_mode)
-                    && let Some(next_ix) = step_slice_index(pos, modes.len(), forward)
-                    && let Some(&next_mode) = modes.get(next_ix)
+                if let Some((next_r18, next_mode)) =
+                    step_ranking_tab(self.feeds.ranking_r18, self.feeds.ranking_mode, forward)
                 {
                     self.keyboard.clear_content_cursor();
-                    self.select_ranking_mode(next_mode, cx);
+                    self.select_ranking_scope_and_mode(next_r18, next_mode, cx);
                 }
             }
             Page::Feed => {
@@ -1019,11 +1047,29 @@ impl WorkspaceView {
 
 #[cfg(test)]
 mod tests {
-    use super::{shortcut_bindings, step_slice_index};
+    use super::{shortcut_bindings, step_ranking_tab, step_slice_index};
+    use crate::pixiv::RankingMode;
 
     #[test]
     fn shortcut_bindings_parse_cleanly() {
         assert!(!shortcut_bindings().is_empty());
+    }
+
+    #[test]
+    fn step_ranking_tab_loops_across_general_and_r18_boundaries() {
+        let first_general = RankingMode::GENERAL.first().copied();
+        let last_general = RankingMode::GENERAL.last().copied();
+        let first_r18 = RankingMode::R18.first().copied();
+        let last_r18 = RankingMode::R18.last().copied();
+
+        if let (Some(fg), Some(lg), Some(fr), Some(lr)) =
+            (first_general, last_general, first_r18, last_r18)
+        {
+            assert_eq!(step_ranking_tab(false, lg, true), Some((true, fr)));
+            assert_eq!(step_ranking_tab(true, lr, true), Some((false, fg)));
+            assert_eq!(step_ranking_tab(false, fg, false), Some((true, lr)));
+            assert_eq!(step_ranking_tab(true, fr, false), Some((false, lg)));
+        }
     }
 
     #[test]
