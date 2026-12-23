@@ -1,0 +1,197 @@
+name: Release
+
+# Push a `vX.Y.Z` tag matching Cargo.toml.
+# Builds all targets and uploads them to a draft release, publish it on github.com to roll the update out.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches Cargo.toml version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match Cargo.toml version v$VERSION."
+            exit 1
+          fi
+          echo "Tag $TAG matches Cargo.toml version $VERSION"
+
+      - name: Verify CHANGELOG.md has entry for tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/extract-changelog.py "$TAG" > /dev/null
+
+      # Fails unless CI already finished successfully for the tagged SHA.
+      - name: Ensure CI already passed on ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          RUN=$(gh run list --workflow ci.yml --commit "$SHA" --limit 1 --json databaseId,status,conclusion --jq '.[0] // empty')
+          STATUS=$(echo "$RUN" | jq -r '.status // empty')
+          CONCLUSION=$(echo "$RUN" | jq -r '.conclusion // empty')
+          if [ "$STATUS" = "completed" ] && [ "$CONCLUSION" = "success" ]; then
+            echo "CI is green for $SHA: $(echo "$RUN" | jq -r '.databaseId')"
+            exit 0
+          fi
+          echo "::error::CI is not finished and green for $SHA (status=$STATUS conclusion=$CONCLUSION), refusing to release. Push the tag after CI succeeds, then re-run."
+          exit 1
+
+  build:
+    needs: verify
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-15
+            target: aarch64-apple-darwin
+            formats: app,dmg
+          - name: Windows x86_64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            formats: nsis
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            formats: nsis
+          - name: Linux x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            formats: appimage
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            formats: appimage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-build-dependencies.sh
+
+      - name: Load pinned tool versions
+        id: tools
+        shell: bash
+        run: tr -d '\r' < scripts/tool-versions.env | grep -E '^[A-Z0-9_]+=' >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain and target
+        shell: bash
+        run: rustup toolchain install && rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install cargo-packager
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-packager@${{ steps.tools.outputs.CARGO_PACKAGER_VERSION }}
+
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      # cargo-packager 0.11.8 downloads AppRun with mode 0764 (0744 after cp/umask),
+      # which newer appimagetool rejects (requires >= 0755).
+      # Pre-seeding the cache lets cargo-packager reuse it with 0755 permissions intact.
+      - name: Pre-seed AppRun with 0755 permissions
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ARCH="${TARGET%%-*}"
+          CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$CACHE_DIR"
+          curl --fail --location --silent --show-error \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${ARCH}" \
+            --output "$CACHE_DIR/AppRun-${ARCH}"
+          chmod 0755 "$CACHE_DIR/AppRun-${ARCH}"
+
+      - name: Build application package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }} --out-dir target/${{ matrix.target }}/release
+
+      - name: Upload packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pixiview-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.target }}/release/*.dmg
+            target/${{ matrix.target }}/release/*setup.exe
+            target/${{ matrix.target }}/release/*.AppImage
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/extract-changelog.py "$TAG" > release-notes.md
+
+      - name: Download packaged installers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pixiview-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          ls -la dist
+          (cd dist && sha256sum -- *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt dist/SHA256SUMS.txt
+
+      - name: Upload to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG is already published; refusing to overwrite assets."
+              exit 1
+            fi
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" --clobber dist/*
+          else
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --notes-file release-notes.md \
+              dist/*
+          fi
