@@ -373,6 +373,26 @@ impl WorkspaceView {
             panel = panel.child(Alert::error("editor-error", error.clone()));
         }
 
+        if self.editor.loading && self.editor.illust.is_none() {
+            return panel
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .child(Spinner::new().color(cx.theme().primary))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Loading favorite…"),
+                        ),
+                )
+                .into_any_element();
+        }
+
         let Some(illust) = &self.editor.illust else {
             return panel
                 .child(

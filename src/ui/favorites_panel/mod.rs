@@ -356,14 +356,13 @@ impl WorkspaceView {
             return;
         };
 
-        self.editor.illust.clone_from(&cached);
-        self.editor.is_bookmarked =
-            add_if_unbookmarked || cached.as_ref().is_some_and(|i| i.is_bookmarked);
+        self.editor.illust = None;
+        self.editor.is_bookmarked = false;
         self.editor.restrict = BookmarkRestrict::Public;
         self.editor.selected_tags.clear();
+        self.editor.rows = Arc::from([]);
         self.editor.loading = true;
         self.editor.error = None;
-        self.editor.rebuild_rows();
         let generation = self.editor.load_generation.bump();
         let client = self.client.clone();
         let store = self.store.clone();
@@ -435,9 +434,15 @@ impl WorkspaceView {
                         }
                     }
                     Err(error) if error.requires_reauth() => {
+                        if add_if_unbookmarked {
+                            this.set_remote_bookmarked_flag(illust_id, false);
+                        }
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
+                        if add_if_unbookmarked {
+                            this.set_remote_bookmarked_flag(illust_id, false);
+                        }
                         this.editor.error = Some(error.to_string());
                     }
                 }
