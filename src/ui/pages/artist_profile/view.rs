@@ -347,8 +347,8 @@ impl WorkspaceView {
     fn render_artist_header(&self, cx: &Context<Self>) -> AnyElement {
         let mut header = v_flex().w_full().px_4().pt_4().pb_3().gap_3();
 
-        if let Some(error) = &self.artist.error {
-            header = header.child(Alert::error("artist-detail-err", error.clone()));
+        if let Some(error) = self.artist.detail_req.error.as_deref() {
+            header = header.child(Alert::error("artist-detail-err", error.to_owned()));
         }
 
         if let Some(detail) = &self.artist.detail {
@@ -356,7 +356,7 @@ impl WorkspaceView {
                 .child(Self::render_artist_banner(detail, cx))
                 .child(self.render_artist_identity_row(detail, cx))
                 .child(self.render_artist_stats_and_links(detail, cx));
-        } else if self.artist.detail_status.is_loading() {
+        } else if self.artist.detail_req.is_loading() {
             header = header.child(Self::render_artist_loading_header(cx));
         }
 
@@ -364,10 +364,10 @@ impl WorkspaceView {
 
         match self.artist.tab {
             ArtistTab::Similar => {
-                if let Some(err) = &self.artist.similar_error {
-                    header = header.child(Alert::error("artist-sim-err", err.clone()));
+                if let Some(err) = self.artist.similar.error() {
+                    header = header.child(Alert::error("artist-sim-err", err.to_owned()));
                 }
-                if self.artist.similar_status.is_loading() && self.artist.similar.is_empty() {
+                if self.artist.similar.is_loading() && self.artist.similar.items.is_empty() {
                     header = header.child(
                         h_flex()
                             .w_full()
@@ -375,9 +375,9 @@ impl WorkspaceView {
                             .justify_center()
                             .child(Spinner::new().color(cx.theme().primary)),
                     );
-                } else if !self.artist.similar_status.is_loading()
-                    && self.artist.similar.is_empty()
-                    && self.artist.similar_error.is_none()
+                } else if !self.artist.similar.is_loading()
+                    && self.artist.similar.items.is_empty()
+                    && self.artist.similar.error().is_none()
                 {
                     header = header.child(
                         Empty::new().p_6().header(
@@ -392,10 +392,10 @@ impl WorkspaceView {
             }
             tab => {
                 if let Some(feed) = self.artist.works_feed(tab) {
-                    if let Some(err) = &feed.error {
-                        header = header.child(Alert::error("artist-tab-err", err.clone()));
+                    if let Some(err) = feed.error() {
+                        header = header.child(Alert::error("artist-tab-err", err.to_owned()));
                     }
-                    if feed.loading && feed.illusts.is_empty() {
+                    if feed.is_loading() && feed.items.is_empty() {
                         header = header.child(
                             h_flex()
                                 .w_full()
@@ -403,7 +403,10 @@ impl WorkspaceView {
                                 .justify_center()
                                 .child(Spinner::new().color(cx.theme().primary)),
                         );
-                    } else if !feed.loading && feed.illusts.is_empty() && feed.error.is_none() {
+                    } else if !feed.is_loading()
+                        && feed.items.is_empty()
+                        && feed.error().is_none()
+                    {
                         header = header.child(
                             Empty::new().p_6().header(
                                 EmptyHeader::new()
@@ -432,14 +435,10 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let tile_px = feed.last_tile_px;
-        let total = feed.illusts.len();
+        let total = feed.items.len();
         let total_rows = grid_row_count(total);
 
-        if row_index.saturating_add(2) >= total_rows
-            && feed.next_url.is_some()
-            && !feed.loading
-            && !feed.loading_more
-        {
+        if row_index.saturating_add(2) >= total_rows && feed.has_next_page() && !feed.is_busy() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.load_artist_works_tab(tab, true, cx);
@@ -457,7 +456,7 @@ impl WorkspaceView {
             .gap(px(GRID_GAP_PX))
             .pb(px(GRID_GAP_PX));
 
-        if let Some(slice) = feed.illusts.get(range) {
+        if let Some(slice) = feed.items.get(range) {
             for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
                 let item_ix = start_idx.saturating_add(offset);
@@ -476,7 +475,7 @@ impl WorkspaceView {
         v_flex()
             .w_full()
             .child(row)
-            .when(is_last && feed.loading_more, |col| {
+            .when(is_last && feed.is_loading_more(), |col| {
                 col.child(
                     h_flex()
                         .w_full()
@@ -489,10 +488,10 @@ impl WorkspaceView {
     }
 
     fn render_artist_similar_row(&self, sim_idx: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.artist.similar.len();
+        let total = self.artist.similar.items.len();
         if sim_idx.saturating_add(3) >= total
-            && self.artist.similar_next_url.is_some()
-            && self.artist.similar_status.is_idle()
+            && self.artist.similar.has_next_page()
+            && !self.artist.similar.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -501,7 +500,7 @@ impl WorkspaceView {
             })
             .detach();
         }
-        let Some(preview) = self.artist.similar.get(sim_idx) else {
+        let Some(preview) = self.artist.similar.items.get(sim_idx) else {
             return div().into_any_element();
         };
         let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
@@ -513,29 +512,26 @@ impl WorkspaceView {
                 preview,
                 followed,
                 focused,
-                self.artist.last_artist_tile_px,
+                self.artist.similar.last_tile_px,
                 "artist-sim",
                 cx,
             ))
-            .when(
-                is_last && self.artist.similar_status.is_loading_more(),
-                |col| {
-                    col.child(
-                        h_flex()
-                            .w_full()
-                            .py_4()
-                            .justify_center()
-                            .child(Spinner::new().color(cx.theme().primary)),
-                    )
-                },
-            )
+            .when(is_last && self.artist.similar.is_loading_more(), |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .py_4()
+                        .justify_center()
+                        .child(Spinner::new().color(cx.theme().primary)),
+                )
+            })
             .into_any_element()
     }
 
     pub fn render_artist_profile_page(&self, cx: &Context<Self>) -> AnyElement {
         let tab = self.artist.tab;
         if tab == ArtistTab::Similar {
-            let scroll = self.artist.similar_scroll.clone();
+            let scroll = self.artist.similar.scroll.clone();
             return div()
                 .relative()
                 .flex_1()

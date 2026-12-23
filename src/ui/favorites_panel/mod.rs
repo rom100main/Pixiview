@@ -4,14 +4,15 @@ mod view;
 
 use std::sync::Arc;
 
-use gpui_kit::{Context, Task, UniformListScrollHandle, Window};
+use gpui_kit::{Context, UniformListScrollHandle, Window};
 
 pub use self::tags::{EditorTagRow, MAX_BOOKMARK_TAGS};
 use self::tags::{auto_bookmark_restrict, build_editor_tag_rows, select_auto_bookmark_tags};
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
+use crate::ui::WorkspaceView;
+use crate::ui::async_state::AsyncSlot;
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
-use crate::ui::{Generation, WorkspaceView};
 
 /// State of the right-hand favorites tag editor panel.
 pub struct BookmarkEditorState {
@@ -22,13 +23,8 @@ pub struct BookmarkEditorState {
     pub tag_query: String,
     pub user_tags: Arc<[(String, Option<String>, u64)]>,
     pub rows: Arc<[EditorTagRow]>,
-    pub loading: bool,
-    pub saving: bool,
-    pub error: Option<String>,
-    pub load_generation: Generation,
-    pub save_generation: Generation,
-    pub load_task: Option<Task<()>>,
-    pub save_task: Option<Task<()>>,
+    pub load_req: AsyncSlot,
+    pub save_req: AsyncSlot,
     pub scroll: UniformListScrollHandle,
 }
 
@@ -42,19 +38,27 @@ impl Default for BookmarkEditorState {
             tag_query: String::new(),
             user_tags: Arc::from([]),
             rows: Arc::from([]),
-            loading: false,
-            saving: false,
-            error: None,
-            load_generation: Generation::default(),
-            save_generation: Generation::default(),
-            load_task: None,
-            save_task: None,
+            load_req: AsyncSlot::default(),
+            save_req: AsyncSlot::default(),
             scroll: UniformListScrollHandle::new(),
         }
     }
 }
 
 impl BookmarkEditorState {
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.save_req
+            .error
+            .as_deref()
+            .or(self.load_req.error.as_deref())
+    }
+
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.load_req.is_busy() || self.save_req.is_busy()
+    }
+
     pub fn rebuild_rows(&mut self) {
         let illust_tags: Vec<(String, Option<String>)> = self.illust.as_ref().map_or_default(|i| {
             i.tags
@@ -71,18 +75,13 @@ impl BookmarkEditorState {
     }
 
     pub fn clear(&mut self) {
-        self.load_task = None;
-        self.save_task = None;
-        self.load_generation.advance();
-        self.save_generation.advance();
+        self.load_req.clear();
+        self.save_req.clear();
         self.illust = None;
         self.is_bookmarked = false;
         self.selected_tags.clear();
         self.tag_query.clear();
         self.rows = Arc::from([]);
-        self.loading = false;
-        self.saving = false;
-        self.error = None;
     }
 }
 
@@ -128,14 +127,14 @@ impl WorkspaceView {
             return Some(detail.clone());
         }
         for slice in [
-            &self.feeds.home.illusts,
-            &self.feeds.rankings.illusts,
-            &self.feeds.feed.illusts,
-            &self.search.visible_illusts,
-            &self.detail.related,
-            &self.artist.illusts.illusts,
-            &self.artist.manga.illusts,
-            &self.artist.bookmarks.illusts,
+            &self.feeds.home.items,
+            &self.feeds.rankings.items,
+            &self.feeds.feed.items,
+            &self.search.illusts.items,
+            &self.detail.related.items,
+            &self.artist.illusts.items,
+            &self.artist.manga.items,
+            &self.artist.bookmarks.items,
         ] {
             if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
                 return Some(found.clone());
@@ -157,25 +156,9 @@ impl WorkspaceView {
             &mut self.artist.illusts,
             &mut self.artist.manga,
             &mut self.artist.bookmarks,
+            &mut self.detail.related,
         ] {
-            if feed.illusts.iter().any(|i| i.id == illust_id) {
-                let mut updated = feed.illusts.to_vec();
-                for item in &mut updated {
-                    if item.id == illust_id {
-                        item.is_bookmarked = bookmarked;
-                    }
-                }
-                feed.illusts = Arc::from(updated);
-            }
-        }
-        if self.detail.related.iter().any(|i| i.id == illust_id) {
-            let mut updated = self.detail.related.to_vec();
-            for item in &mut updated {
-                if item.id == illust_id {
-                    item.is_bookmarked = bookmarked;
-                }
-            }
-            self.detail.related = Arc::from(updated);
+            feed.set_bookmarked_flag(illust_id, bookmarked);
         }
         if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
             for item in &mut self.search.raw_illusts {
@@ -228,14 +211,13 @@ impl WorkspaceView {
         self.editor.restrict = BookmarkRestrict::Public;
         self.editor.selected_tags.clear();
         self.editor.rows = Arc::from([]);
-        self.editor.loading = true;
-        self.editor.error = None;
-        let generation = self.editor.load_generation.bump();
+        self.editor.save_req.error = None;
+        let generation = self.editor.load_req.begin();
         let client = self.client.clone();
         let store = self.store.clone();
         cx.notify();
 
-        self.editor.load_task = Some(cx.spawn(async move |this, cx| {
+        self.editor.load_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let cached = cached.clone();
@@ -280,10 +262,9 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.editor.load_generation != generation {
+                if !this.editor.load_req.is_current(generation) {
                     return;
                 }
-                this.editor.loading = false;
                 match result {
                     Ok((mut illust, detail)) => {
                         illust.is_bookmarked = detail.is_bookmarked;
@@ -297,13 +278,14 @@ impl WorkspaceView {
                             .map(|t| t.name)
                             .collect();
                         this.editor.illust = Some(illust);
-                        this.editor.error = None;
+                        this.editor.load_req.finish_ok();
                         this.editor.rebuild_rows();
                         if add_if_unbookmarked {
                             this.schedule_index_reload(cx);
                         }
                     }
                     Err(error) if error.requires_reauth() => {
+                        this.editor.load_req.finish_ok();
                         if add_if_unbookmarked {
                             this.set_remote_bookmarked_flag(illust_id, false);
                         }
@@ -313,7 +295,7 @@ impl WorkspaceView {
                         if add_if_unbookmarked {
                             this.set_remote_bookmarked_flag(illust_id, false);
                         }
-                        this.editor.error = Some(error.to_string());
+                        this.editor.load_req.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
@@ -396,15 +378,14 @@ impl WorkspaceView {
         self.editor.is_bookmarked = false;
         self.editor.selected_tags.clear();
         self.editor.rebuild_rows();
-        self.editor.saving = true;
-        self.editor.error = None;
+        self.editor.load_req.error = None;
         self.set_remote_bookmarked_flag(illust_id, false);
-        let generation = self.editor.save_generation.bump();
+        let generation = self.editor.save_req.begin();
         let client = self.client.clone();
         let store = self.store.clone();
         cx.notify();
 
-        self.editor.save_task = Some(cx.spawn(async move |this, cx| {
+        self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 async move { client.delete_bookmark(&token, illust_id).await }
@@ -422,16 +403,19 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.editor.save_generation != generation {
+                if !this.editor.save_req.is_current(generation) {
                     return;
                 }
-                this.editor.saving = false;
                 match result {
-                    Ok(()) => this.schedule_index_reload(cx),
+                    Ok(()) => {
+                        this.editor.save_req.finish_ok();
+                        this.schedule_index_reload(cx);
+                    }
                     Err(error) if error.requires_reauth() => {
+                        this.editor.save_req.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
-                    Err(error) => this.editor.error = Some(error.to_string()),
+                    Err(error) => this.editor.save_req.finish_err(error.to_string()),
                 }
                 cx.notify();
             });
@@ -448,15 +432,14 @@ impl WorkspaceView {
         let illust_id = illust.id;
         let restrict = self.editor.restrict;
         let tags = self.editor.selected_tags.clone();
-        self.editor.saving = true;
-        self.editor.error = None;
+        self.editor.load_req.error = None;
         self.set_remote_bookmarked_flag(illust_id, true);
-        let generation = self.editor.save_generation.bump();
+        let generation = self.editor.save_req.begin();
         let client = self.client.clone();
         let store = self.store.clone();
         cx.notify();
 
-        self.editor.save_task = Some(cx.spawn(async move |this, cx| {
+        self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let tags = tags.clone();
@@ -500,16 +483,19 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.editor.save_generation != generation {
+                if !this.editor.save_req.is_current(generation) {
                     return;
                 }
-                this.editor.saving = false;
                 match result {
-                    Ok(()) => this.schedule_index_reload(cx),
+                    Ok(()) => {
+                        this.editor.save_req.finish_ok();
+                        this.schedule_index_reload(cx);
+                    }
                     Err(error) if error.requires_reauth() => {
+                        this.editor.save_req.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
-                    Err(error) => this.editor.error = Some(error.to_string()),
+                    Err(error) => this.editor.save_req.finish_err(error.to_string()),
                 }
                 cx.notify();
             });

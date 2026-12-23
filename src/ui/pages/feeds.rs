@@ -142,7 +142,7 @@ impl WorkspaceView {
             .outline()
             .small()
             .icon(IconName::RefreshCw)
-            .disabled(state.loading)
+            .disabled(state.is_loading())
             .tooltip("Refresh")
             .accessibility_label("Refresh")
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -151,10 +151,10 @@ impl WorkspaceView {
 
         let mut header = v_flex().w_full().px_4().pt_4().pb_3().gap_3();
 
-        if let Some(error) = &state.error {
+        if let Some(error) = state.error() {
             header = header.child(Alert::error(
                 SharedString::from(format!("feed-err-{kind:?}")),
-                error.clone(),
+                error.to_owned(),
             ));
         }
 
@@ -183,7 +183,7 @@ impl WorkspaceView {
             }
         }
 
-        if state.loading && state.illusts.is_empty() {
+        if state.is_loading() && state.items.is_empty() {
             header = header.child(
                 v_flex()
                     .w_full()
@@ -199,7 +199,7 @@ impl WorkspaceView {
                             .child("Loading illustrations…"),
                     ),
             );
-        } else if !state.loading && state.illusts.is_empty() && state.error.is_none() {
+        } else if !state.is_loading() && state.items.is_empty() && state.error().is_none() {
             header = header.child(
                 v_flex()
                     .w_full()
@@ -230,15 +230,11 @@ impl WorkspaceView {
     ) -> AnyElement {
         let state = self.feeds.get(kind);
         let tile_px = state.last_tile_px;
-        let total = state.illusts.len();
+        let total = state.items.len();
         let total_rows = grid_row_count(total);
 
         // Trigger infinite scroll when rendering within 2 rows of the bottom.
-        if row_index.saturating_add(2) >= total_rows
-            && state.next_url.is_some()
-            && !state.loading
-            && !state.loading_more
-        {
+        if row_index.saturating_add(2) >= total_rows && state.has_next_page() && !state.is_busy() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.load_remote_feed(kind, true, cx);
@@ -262,7 +258,7 @@ impl WorkspaceView {
             .gap(px(GRID_GAP_PX))
             .pb(px(GRID_GAP_PX));
 
-        if let Some(slice) = state.illusts.get(range) {
+        if let Some(slice) = state.items.get(range) {
             for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
                 let item_ix = start_idx.saturating_add(offset);
@@ -286,7 +282,7 @@ impl WorkspaceView {
         v_flex()
             .w_full()
             .child(row)
-            .when(is_last_row && state.loading_more, |col| {
+            .when(is_last_row && state.is_loading_more(), |col| {
                 col.child(
                     h_flex()
                         .w_full()

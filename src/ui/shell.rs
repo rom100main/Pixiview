@@ -480,7 +480,7 @@ impl WorkspaceView {
     }
 
     fn render_autocomplete_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.search.autocomplete_open || self.search.autocomplete.is_empty() {
+        if !self.search.autocomplete.open || self.search.autocomplete.items.is_empty() {
             return None;
         }
 
@@ -524,12 +524,13 @@ impl WorkspaceView {
         for (ix, tag) in self
             .search
             .autocomplete
+            .items
             .iter()
             .take(AUTOCOMPLETE_MAX_VISIBLE)
             .enumerate()
         {
             let name = tag.name.clone();
-            let is_selected = self.search.autocomplete_index == Some(ix);
+            let is_selected = self.search.autocomplete.index == Some(ix);
             let translated = tag
                 .translated_name
                 .as_deref()

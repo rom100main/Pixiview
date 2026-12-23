@@ -385,16 +385,16 @@ impl WorkspaceView {
                         .text_color(cx.theme().foreground)
                         .child("Favorites editor"),
                 )
-                .when(self.editor.loading || self.editor.saving, |row| {
+                .when(self.editor.is_busy(), |row| {
                     row.child(Spinner::new().small().color(cx.theme().primary))
                 }),
         );
 
-        if let Some(error) = &self.editor.error {
-            panel = panel.child(Alert::error("editor-error", error.clone()));
+        if let Some(error) = self.editor.error() {
+            panel = panel.child(Alert::error("editor-error", error.to_owned()));
         }
 
-        if self.editor.loading && self.editor.illust.is_none() {
+        if self.editor.load_req.is_loading() && self.editor.illust.is_none() {
             return panel
                 .child(
                     v_flex()

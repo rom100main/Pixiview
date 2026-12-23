@@ -124,12 +124,12 @@ impl WorkspaceView {
                             .text_color(cx.theme().muted_foreground)
                             .child("Comments"),
                     )
-                    .when(self.detail.comments_status.is_loading(), |r| {
+                    .when(self.detail.comments.is_loading(), |r| {
                         r.child(Spinner::new().small().color(cx.theme().primary))
                     }),
             );
 
-        if self.detail.comments.is_empty() && !self.detail.comments_status.is_loading() {
+        if self.detail.comments.items.is_empty() && !self.detail.comments.is_loading() {
             return section
                 .child(
                     div()
@@ -140,11 +140,11 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        for comment in self.detail.comments.iter().take(3) {
+        for comment in self.detail.comments.items.iter().take(3) {
             section = section.child(Self::render_comment_item(comment, cx));
         }
 
-        if !self.detail.comments.is_empty() {
+        if !self.detail.comments.items.is_empty() {
             section = section.child(
                 div().pt_1().child(
                     Button::new("detail-see-more-comments")
@@ -164,7 +164,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_detail_comments_pane(&self, cx: &Context<Self>) -> AnyElement {
-        let scroll = self.detail.comments_scroll.clone();
+        let scroll = self.detail.comments.scroll.clone();
         v_flex()
             .w(px(DETAIL_RIGHT_PANEL_PX))
             .h_full()
@@ -209,10 +209,10 @@ impl WorkspaceView {
                         list(
                             scroll.clone(),
                             cx.processor(|this, idx: usize, _, cx| {
-                                let total = this.detail.comments.len();
+                                let total = this.detail.comments.items.len();
                                 if idx.saturating_add(4) >= total
-                                    && this.detail.comments_next_url.is_some()
-                                    && this.detail.comments_status.is_idle()
+                                    && this.detail.comments.has_next_page()
+                                    && !this.detail.comments.is_busy()
                                 {
                                     cx.spawn(async move |this, cx| {
                                         let _ = this.update(cx, |this, cx| {
@@ -221,7 +221,7 @@ impl WorkspaceView {
                                     })
                                     .detach();
                                 }
-                                let Some(comment) = this.detail.comments.get(idx) else {
+                                let Some(comment) = this.detail.comments.items.get(idx) else {
                                     return div().into_any_element();
                                 };
                                 let is_last = idx.saturating_add(1) == total;
@@ -230,7 +230,7 @@ impl WorkspaceView {
                                     .px_4()
                                     .child(Self::render_comment_item(comment, cx))
                                     .when(
-                                        is_last && this.detail.comments_status.is_loading_more(),
+                                        is_last && this.detail.comments.is_loading_more(),
                                         |col| {
                                             col.child(
                                                 h_flex().w_full().py_3().justify_center().child(

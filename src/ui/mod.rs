@@ -1,4 +1,5 @@
 //! Desktop UI workspace composed of isolated GPUI entities and domain-scoped feature modules.
+mod async_state;
 mod auth;
 mod components;
 mod favorites_panel;
@@ -344,8 +345,7 @@ impl WorkspaceView {
         match event {
             InputEvent::Change => self.schedule_autocomplete(&query, cx),
             InputEvent::PressEnter { .. } => {
-                self.search.autocomplete_open = false;
-                self.search.autocomplete_index = None;
+                self.search.autocomplete.dismiss();
                 self.open_search_query(&query, window, cx);
                 window.focus(&self.keyboard_focus, cx);
             }

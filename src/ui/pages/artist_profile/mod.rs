@@ -1,20 +1,16 @@
 //! Artist Profile page state, parallel detail/follow/tab loaders, and public/private follow actions.
 mod view;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
+use gpui_kit::{Context, Task, Window};
 
 use crate::pixiv::{
-    BookmarkRestrict, FollowState, SocialLink, UserDetail, UserPreview, UserPreviewsPage,
-    UserWorkType,
+    BookmarkRestrict, FollowState, SocialLink, UserDetail, UserPreview, UserWorkType,
 };
-use crate::ui::components::artist_row::artist_row_tile_px;
+use crate::ui::WorkspaceView;
+use crate::ui::async_state::{AsyncSlot, PaginatedList};
 use crate::ui::components::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
-use crate::ui::pages::search::LoadStatus;
-use crate::ui::projection::sync_list_rows;
-use crate::ui::{Generation, WorkspaceView};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArtistTab {
@@ -39,27 +35,13 @@ pub struct ArtistProfileState {
     pub web_socials: Arc<[SocialLink]>,
     pub follow_state: FollowState,
     pub tab: ArtistTab,
-    pub detail_status: LoadStatus,
-    pub error: Option<String>,
-    pub detail_generation: Generation,
-    pub detail_task: Option<Task<()>>,
+    pub detail_req: AsyncSlot,
     pub web_socials_task: Option<Task<()>>,
     pub follow_task: Option<Task<()>>,
-
     pub illusts: RemoteFeedState,
     pub manga: RemoteFeedState,
     pub bookmarks: RemoteFeedState,
-
-    pub similar: Arc<[UserPreview]>,
-    pub similar_next_url: Option<String>,
-    pub similar_status: LoadStatus,
-    pub similar_loaded: bool,
-    pub similar_error: Option<String>,
-    pub similar_scroll: ListState,
-    pub synced_similar_rows: usize,
-    pub last_artist_tile_px: f32,
-    pub similar_generation: Generation,
-    pub similar_task: Option<Task<()>>,
+    pub similar: PaginatedList<UserPreview>,
 }
 
 impl Default for ArtistProfileState {
@@ -70,25 +52,13 @@ impl Default for ArtistProfileState {
             web_socials: Arc::from([]),
             follow_state: FollowState::NotFollowed,
             tab: ArtistTab::Illustrations,
-            detail_status: LoadStatus::Idle,
-            error: None,
-            detail_generation: Generation::default(),
-            detail_task: None,
+            detail_req: AsyncSlot::default(),
             web_socials_task: None,
             follow_task: None,
-            illusts: RemoteFeedState::default(),
-            manga: RemoteFeedState::default(),
-            bookmarks: RemoteFeedState::default(),
-            similar: Arc::from([]),
-            similar_next_url: None,
-            similar_status: LoadStatus::Idle,
-            similar_loaded: false,
-            similar_error: None,
-            similar_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
-            synced_similar_rows: 0,
-            last_artist_tile_px: 128.0,
-            similar_generation: Generation::default(),
-            similar_task: None,
+            illusts: RemoteFeedState::illust_grid(),
+            manga: RemoteFeedState::illust_grid(),
+            bookmarks: RemoteFeedState::illust_grid(),
+            similar: PaginatedList::artist_rows(),
         }
     }
 }
@@ -113,72 +83,25 @@ impl ArtistProfileState {
     }
 
     pub fn sync_lists(&mut self, available_width: f32) {
-        self.illusts.sync_list(available_width);
-        self.manga.sync_list(available_width);
-        self.bookmarks.sync_list(available_width);
-
-        let sim_rows = self.similar.len();
-        let artist_tile = artist_row_tile_px(available_width);
-        let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
-        sync_list_rows(
-            &self.similar_scroll,
-            1,
-            &mut self.synced_similar_rows,
-            sim_rows,
-            artist_tile_changed,
-        );
-        if artist_tile_changed {
-            self.last_artist_tile_px = artist_tile;
-        }
+        self.illusts.sync_illust_grid(available_width);
+        self.manga.sync_illust_grid(available_width);
+        self.bookmarks.sync_illust_grid(available_width);
+        self.similar.sync_artist_rows(available_width);
     }
 
     pub fn clear(&mut self) {
-        self.detail_task = None;
+        self.detail_req.clear();
         self.web_socials_task = None;
         self.follow_task = None;
-        self.similar_task = None;
-        self.detail_generation.advance();
-        self.similar_generation.advance();
         self.artist_id = None;
         self.detail = None;
         self.web_socials = Arc::from([]);
         self.follow_state = FollowState::NotFollowed;
         self.tab = ArtistTab::Illustrations;
-        self.detail_status = LoadStatus::Idle;
-        self.error = None;
         self.illusts.clear();
         self.manga.clear();
         self.bookmarks.clear();
-        self.similar = Arc::from([]);
-        self.similar_next_url = None;
-        self.similar_status = LoadStatus::Idle;
-        self.similar_loaded = false;
-        self.similar_error = None;
-        sync_list_rows(
-            &self.similar_scroll,
-            1,
-            &mut self.synced_similar_rows,
-            0,
-            false,
-        );
-    }
-
-    fn append_similar_page(&mut self, page: UserPreviewsPage, load_more: bool) {
-        let mut combined: Vec<UserPreview> = if load_more {
-            self.similar.to_vec()
-        } else {
-            Vec::with_capacity(page.user_previews.len())
-        };
-        let mut seen: HashSet<i64> = combined.iter().map(|u| u.user.id).collect();
-        for preview in page.user_previews {
-            if seen.insert(preview.user.id) {
-                combined.push(preview);
-            }
-        }
-        self.similar = Arc::from(combined);
-        self.similar_next_url = page.next_url.filter(|u| !u.trim().is_empty());
-        self.similar_loaded = true;
-        self.similar_error = None;
+        self.similar.clear();
     }
 }
 
@@ -190,7 +113,7 @@ impl WorkspaceView {
 
     pub(in crate::ui) fn load_artist_profile(&mut self, artist_id: i64, cx: &mut Context<Self>) {
         if self.artist.artist_id == Some(artist_id)
-            && (self.artist.detail.is_some() || self.artist.detail_status.is_loading())
+            && (self.artist.detail.is_some() || self.artist.detail_req.is_loading())
         {
             return;
         }
@@ -200,14 +123,13 @@ impl WorkspaceView {
 
         self.artist.clear();
         self.artist.artist_id = Some(artist_id);
-        self.artist.detail_status = LoadStatus::Loading;
-        let generation = self.artist.detail_generation.bump();
+        let generation = self.artist.detail_req.begin();
         let client = self.client.clone();
         let session_follow = session.clone();
         let php_session_id = session.php_session_id.clone();
         cx.notify();
 
-        self.artist.detail_task = Some(cx.spawn(async move |this, cx| {
+        self.artist.detail_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 async move { client.user_detail(&token, artist_id).await }
@@ -218,10 +140,9 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.artist.detail_generation != generation {
+                if !this.artist.detail_req.is_current(generation) {
                     return;
                 }
-                this.artist.detail_status = LoadStatus::Idle;
                 match result {
                     Ok(detail) => {
                         if this.artist.follow_state == FollowState::NotFollowed
@@ -230,13 +151,14 @@ impl WorkspaceView {
                             this.artist.follow_state = FollowState::Public;
                         }
                         this.artist.detail = Some(detail);
-                        this.artist.error = None;
+                        this.artist.detail_req.finish_ok();
                     }
                     Err(error) if error.requires_reauth() => {
+                        this.artist.detail_req.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        this.artist.error = Some(error.to_string());
+                        this.artist.detail_req.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
@@ -256,7 +178,7 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.artist.detail_generation != generation {
+                if !this.artist.detail_req.is_current(generation) {
                     return;
                 }
                 if let Ok(state) = result {
@@ -278,7 +200,7 @@ impl WorkspaceView {
                 && !links.is_empty()
             {
                 let _ = this.update(cx, |this, cx| {
-                    if this.artist.detail_generation != generation {
+                    if !this.artist.detail_req.is_current(generation) {
                         return;
                     }
                     this.artist.web_socials = Arc::from(links);
@@ -297,7 +219,7 @@ impl WorkspaceView {
         self.artist.tab = tab;
         match tab {
             ArtistTab::Similar => {
-                if !self.artist.similar_loaded && self.artist.similar_status.is_idle() {
+                if !self.artist.similar.loaded_once && !self.artist.similar.is_busy() {
                     self.load_artist_similar(false, cx);
                 }
             }
@@ -305,7 +227,7 @@ impl WorkspaceView {
                 let needs_load = self
                     .artist
                     .works_feed(tab)
-                    .is_some_and(|f| !f.loaded_once && !f.loading);
+                    .is_some_and(|f| !f.loaded_once && !f.is_loading());
                 if needs_load {
                     self.load_artist_works_tab(tab, false, cx);
                 }
@@ -331,14 +253,10 @@ impl WorkspaceView {
         };
 
         let (generation, next_url) = if load_more {
-            if feed.loading || feed.loading_more {
-                return;
-            }
-            let Some(cursor) = feed.next_url.clone() else {
+            let Some((generation, cursor)) = feed.begin_load_more() else {
                 return;
             };
-            feed.loading_more = true;
-            (feed.generation, Some(cursor))
+            (generation, Some(cursor))
         } else {
             (feed.reset_for_reload(), None)
         };
@@ -346,7 +264,7 @@ impl WorkspaceView {
         let client = self.client.clone();
         cx.notify();
 
-        feed.task = Some(cx.spawn(async move |this, cx| {
+        feed.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let cursor = next_url.clone();
@@ -395,20 +313,17 @@ impl WorkspaceView {
                 let Some(feed) = this.artist.works_feed_mut(tab) else {
                     return;
                 };
-                if feed.generation != generation {
+                if !feed.request.is_current(generation) {
                     return;
                 }
                 match result {
-                    Ok(page) => feed.append_page(page, !load_more),
+                    Ok(page) => feed.apply_page(page.illusts, page.next_url, !load_more, |i| i.id),
                     Err(error) if error.requires_reauth() => {
-                        feed.loading = false;
-                        feed.loading_more = false;
+                        feed.request.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        feed.loading = false;
-                        feed.loading_more = false;
-                        feed.error = Some(error.to_string());
+                        feed.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
@@ -425,34 +340,18 @@ impl WorkspaceView {
         };
 
         let (generation, next_url) = if load_more {
-            if !self.artist.similar_status.is_idle() {
-                return;
-            }
-            let Some(cursor) = self.artist.similar_next_url.clone() else {
+            let Some((generation, cursor)) = self.artist.similar.begin_load_more() else {
                 return;
             };
-            self.artist.similar_status = LoadStatus::LoadingMore;
-            (self.artist.similar_generation, Some(cursor))
+            (generation, Some(cursor))
         } else {
-            self.artist.similar = Arc::from([]);
-            self.artist.similar_next_url = None;
-            self.artist.similar_status = LoadStatus::Loading;
-            self.artist.similar_error = None;
-            sync_list_rows(
-                &self.artist.similar_scroll,
-                1,
-                &mut self.artist.synced_similar_rows,
-                0,
-                false,
-            );
-            self.artist.similar_scroll.scroll_to(ListOffset::default());
-            (self.artist.similar_generation.bump(), None)
+            (self.artist.similar.reset_for_reload(), None)
         };
 
         let client = self.client.clone();
         cx.notify();
 
-        self.artist.similar_task = Some(cx.spawn(async move |this, cx| {
+        self.artist.similar.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let cursor = next_url.clone();
@@ -468,17 +367,24 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.artist.similar_generation != generation {
+                if !this.artist.similar.request.is_current(generation) {
                     return;
                 }
-                this.artist.similar_status = LoadStatus::Idle;
                 match result {
-                    Ok(page) => this.artist.append_similar_page(page, load_more),
+                    Ok(page) => {
+                        this.artist.similar.apply_page(
+                            page.user_previews,
+                            page.next_url,
+                            !load_more,
+                            |u| u.user.id,
+                        );
+                    }
                     Err(error) if error.requires_reauth() => {
+                        this.artist.similar.request.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        this.artist.similar_error = Some(error.to_string());
+                        this.artist.similar.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();

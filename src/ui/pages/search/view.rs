@@ -20,7 +20,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, list, px,
 };
 
-use super::{SearchTab, TrendingStatus};
+use super::SearchTab;
 use crate::pixiv::{SearchDateRange, TrendingTag};
 use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
@@ -145,10 +145,11 @@ impl WorkspaceView {
                     .collect()
             });
 
-        if pills.is_empty() && !self.search.autocomplete.is_empty() {
+        if pills.is_empty() && !self.search.autocomplete.items.is_empty() {
             pills = self
                 .search
                 .autocomplete
+                .items
                 .iter()
                 .take(12)
                 .map(|t| (t.name.clone(), t.translated_name.clone()))
@@ -363,8 +364,7 @@ impl WorkspaceView {
                 .child("Trending tags"),
         );
 
-        if self.search.trending_status == TrendingStatus::Loading && self.search.trending.is_empty()
-        {
+        if self.search.trending_req.is_loading() && self.search.trending.is_empty() {
             return section
                 .child(
                     h_flex()
@@ -407,8 +407,8 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(error) = &self.search.illusts_error {
-            header = header.child(Alert::error("search-illust-err", error.clone()));
+        if let Some(error) = self.search.illusts.error() {
+            header = header.child(Alert::error("search-illust-err", error.to_owned()));
         }
         if let Some(banner) = self.render_pixpedia_banner(cx) {
             header = header.child(banner);
@@ -418,7 +418,7 @@ impl WorkspaceView {
         }
         header = header.child(self.render_search_filters(cx));
 
-        if self.search.illusts_status.is_loading() && self.search.visible_illusts.is_empty() {
+        if self.search.illusts.is_loading() && self.search.illusts.items.is_empty() {
             header = header.child(
                 v_flex()
                     .w_full()
@@ -433,9 +433,9 @@ impl WorkspaceView {
                             .child("Searching illustrations…"),
                     ),
             );
-        } else if !self.search.illusts_status.is_loading()
-            && self.search.visible_illusts.is_empty()
-            && self.search.illusts_error.is_none()
+        } else if !self.search.illusts.is_loading()
+            && self.search.illusts.items.is_empty()
+            && self.search.illusts.error().is_none()
         {
             header = header.child(
                 v_flex().w_full().py_12().items_center().child(
@@ -454,13 +454,13 @@ impl WorkspaceView {
     }
 
     fn render_search_illust_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
-        let tile_px = self.search.last_tile_px;
-        let total = self.search.visible_illusts.len();
+        let tile_px = self.search.illusts.last_tile_px;
+        let total = self.search.illusts.items.len();
         let total_rows = grid_row_count(total);
 
         if row_index.saturating_add(2) >= total_rows
-            && self.search.illusts_next_url.is_some()
-            && self.search.illusts_status.is_idle()
+            && self.search.illusts.has_next_page()
+            && !self.search.illusts.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -479,7 +479,7 @@ impl WorkspaceView {
             .gap(px(GRID_GAP_PX))
             .pb(px(GRID_GAP_PX));
 
-        if let Some(slice) = self.search.visible_illusts.get(range) {
+        if let Some(slice) = self.search.illusts.items.get(range) {
             for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
                 let item_ix = start_idx.saturating_add(offset);
@@ -499,9 +499,7 @@ impl WorkspaceView {
         v_flex()
             .w_full()
             .child(row)
-            .when(
-                is_last && self.search.illusts_status.is_loading_more(),
-                |col| {
+            .when(is_last && self.search.illusts.is_loading_more(), |col| {
                     col.child(
                         h_flex()
                             .w_full()
@@ -537,11 +535,11 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(error) = &self.search.users_error {
-            header = header.child(Alert::error("search-user-err", error.clone()));
+        if let Some(error) = self.search.users.error() {
+            header = header.child(Alert::error("search-user-err", error.to_owned()));
         }
 
-        if self.search.users_status.is_loading() && self.search.users.is_empty() {
+        if self.search.users.is_loading() && self.search.users.items.is_empty() {
             header = header.child(
                 v_flex()
                     .w_full()
@@ -556,9 +554,9 @@ impl WorkspaceView {
                             .child("Searching artists…"),
                     ),
             );
-        } else if !self.search.users_status.is_loading()
-            && self.search.users.is_empty()
-            && self.search.users_error.is_none()
+        } else if !self.search.users.is_loading()
+            && self.search.users.items.is_empty()
+            && self.search.users.error().is_none()
         {
             header = header.child(
                 v_flex().w_full().py_12().items_center().child(
@@ -575,10 +573,10 @@ impl WorkspaceView {
     }
 
     fn render_search_user_row(&self, user_idx: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.search.users.len();
+        let total = self.search.users.items.len();
         if user_idx.saturating_add(3) >= total
-            && self.search.users_next_url.is_some()
-            && self.search.users_status.is_idle()
+            && self.search.users.has_next_page()
+            && !self.search.users.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -587,7 +585,7 @@ impl WorkspaceView {
             })
             .detach();
         }
-        let Some(preview) = self.search.users.get(user_idx) else {
+        let Some(preview) = self.search.users.items.get(user_idx) else {
             return div().into_any_element();
         };
         let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
@@ -599,29 +597,26 @@ impl WorkspaceView {
                 preview,
                 followed,
                 focused,
-                self.search.last_artist_tile_px,
+                self.search.users.last_tile_px,
                 "search-u",
                 cx,
             ))
-            .when(
-                is_last && self.search.users_status.is_loading_more(),
-                |col| {
-                    col.child(
-                        h_flex()
-                            .w_full()
-                            .py_4()
-                            .justify_center()
-                            .child(Spinner::new().color(cx.theme().primary)),
-                    )
-                },
-            )
+            .when(is_last && self.search.users.is_loading_more(), |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .py_4()
+                        .justify_center()
+                        .child(Spinner::new().color(cx.theme().primary)),
+                )
+            })
             .into_any_element()
     }
 
     pub fn render_search_page(&self, cx: &Context<Self>) -> AnyElement {
         match self.search.tab {
             SearchTab::Illustrations => {
-                let scroll = self.search.illusts_scroll.clone();
+                let scroll = self.search.illusts.scroll.clone();
                 div()
                     .relative()
                     .flex_1()
@@ -643,7 +638,7 @@ impl WorkspaceView {
                     .into_any_element()
             }
             SearchTab::Users => {
-                let scroll = self.search.users_scroll.clone();
+                let scroll = self.search.users.scroll.clone();
                 div()
                     .relative()
                     .flex_1()

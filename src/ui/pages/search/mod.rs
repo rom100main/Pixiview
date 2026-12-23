@@ -6,18 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
+use gpui_kit::{Context, Window};
 
 pub use self::controls::SearchControls;
 use crate::db::UpsertFollowedArtist;
 use crate::pixiv::{
     BookmarkPage, BookmarkRestrict, PixivIllust, PixivTag, SearchIllustQuery, TrendingTag,
-    UserPreview, UserPreviewsPage, WebTagSearchInfo, illust_matches_search_filters, run_on_tokio,
+    UserPreview, WebTagSearchInfo, illust_matches_search_filters, run_on_tokio,
 };
-use crate::ui::components::artist_row::artist_row_tile_px;
+use crate::ui::WorkspaceView;
+use crate::ui::async_state::{AsyncSlot, PaginatedList};
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
-use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
-use crate::ui::{Generation, WorkspaceView};
 
 const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(200);
 pub const AUTOCOMPLETE_MAX_VISIBLE: usize = 8;
@@ -29,125 +28,19 @@ pub enum SearchTab {
     Users,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LoadStatus {
-    #[default]
-    Idle,
-    Loading,
-    LoadingMore,
+#[derive(Default)]
+pub struct AutocompleteState {
+    pub items: Arc<[PixivTag]>,
+    pub open: bool,
+    pub index: Option<usize>,
+    pub request: AsyncSlot,
 }
 
-impl LoadStatus {
-    #[must_use]
-    pub const fn is_idle(self) -> bool {
-        matches!(self, Self::Idle)
-    }
-
-    #[must_use]
-    pub const fn is_loading(self) -> bool {
-        matches!(self, Self::Loading)
-    }
-
-    #[must_use]
-    pub const fn is_loading_more(self) -> bool {
-        matches!(self, Self::LoadingMore)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TrendingStatus {
-    #[default]
-    Unloaded,
-    Loading,
-    Loaded,
-}
-
-pub struct SearchState {
-    pub tab: SearchTab,
-    pub query: SearchIllustQuery,
-    pub raw_illusts: Vec<PixivIllust>,
-    pub visible_illusts: Arc<[PixivIllust]>,
-    pub illusts_next_url: Option<String>,
-    pub illusts_status: LoadStatus,
-    pub illusts_error: Option<String>,
-    pub illusts_scroll: ListState,
-    pub synced_illust_rows: usize,
-    pub last_tile_px: f32,
-    pub illusts_generation: Generation,
-    pub illusts_task: Option<Task<()>>,
-
-    pub users: Arc<[UserPreview]>,
-    pub users_next_url: Option<String>,
-    pub users_status: LoadStatus,
-    pub users_error: Option<String>,
-    pub users_scroll: ListState,
-    pub synced_user_rows: usize,
-    pub last_artist_tile_px: f32,
-    pub users_generation: Generation,
-    pub users_task: Option<Task<()>>,
-
-    pub trending: Arc<[TrendingTag]>,
-    pub trending_status: TrendingStatus,
-    pub trending_task: Option<Task<()>>,
-
-    pub tag_info: Option<WebTagSearchInfo>,
-    pub tag_info_generation: Generation,
-    pub tag_info_task: Option<Task<()>>,
-
-    pub autocomplete: Arc<[PixivTag]>,
-    pub autocomplete_open: bool,
-    pub autocomplete_index: Option<usize>,
-    pub autocomplete_generation: Generation,
-    pub autocomplete_task: Option<Task<()>>,
-
-    pub followed_overrides: HashMap<i64, bool>,
-}
-
-impl Default for SearchState {
-    fn default() -> Self {
-        Self {
-            tab: SearchTab::Illustrations,
-            query: SearchIllustQuery::default(),
-            raw_illusts: Vec::new(),
-            visible_illusts: Arc::from([]),
-            illusts_next_url: None,
-            illusts_status: LoadStatus::Idle,
-            illusts_error: None,
-            illusts_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
-            synced_illust_rows: 0,
-            last_tile_px: 150.0,
-            illusts_generation: Generation::default(),
-            illusts_task: None,
-            users: Arc::from([]),
-            users_next_url: None,
-            users_status: LoadStatus::Idle,
-            users_error: None,
-            users_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
-            synced_user_rows: 0,
-            last_artist_tile_px: 128.0,
-            users_generation: Generation::default(),
-            users_task: None,
-            trending: Arc::from([]),
-            trending_status: TrendingStatus::Unloaded,
-            trending_task: None,
-            tag_info: None,
-            tag_info_generation: Generation::default(),
-            tag_info_task: None,
-            autocomplete: Arc::from([]),
-            autocomplete_open: false,
-            autocomplete_index: None,
-            autocomplete_generation: Generation::default(),
-            autocomplete_task: None,
-            followed_overrides: HashMap::new(),
-        }
-    }
-}
-
-impl SearchState {
-    pub fn step_autocomplete(&mut self, down: bool) -> Option<usize> {
-        let visible = self.autocomplete.len().min(AUTOCOMPLETE_MAX_VISIBLE);
+impl AutocompleteState {
+    pub fn step(&mut self, down: bool) -> Option<usize> {
+        let visible = self.items.len().min(AUTOCOMPLETE_MAX_VISIBLE);
         let last = visible.checked_sub(1)?;
-        let next = match self.autocomplete_index {
+        let next = match self.index {
             None if down => 0,
             None => last,
             Some(ix) if down => {
@@ -159,10 +52,60 @@ impl SearchState {
             }
             Some(ix) => ix.checked_sub(1).unwrap_or(last),
         };
-        self.autocomplete_index = Some(next);
+        self.index = Some(next);
         Some(next)
     }
 
+    pub const fn dismiss(&mut self) -> bool {
+        let changed = self.open || self.index.is_some();
+        self.open = false;
+        self.index = None;
+        changed
+    }
+
+    pub fn clear(&mut self) {
+        self.request.clear();
+        self.items = Arc::from([]);
+        self.open = false;
+        self.index = None;
+    }
+}
+
+pub struct SearchState {
+    pub tab: SearchTab,
+    pub query: SearchIllustQuery,
+    pub raw_illusts: Vec<PixivIllust>,
+    pub illusts: PaginatedList<PixivIllust>,
+    pub users: PaginatedList<UserPreview>,
+    pub trending: Arc<[TrendingTag]>,
+    pub trending_loaded: bool,
+    pub trending_req: AsyncSlot,
+    pub tag_info: Option<WebTagSearchInfo>,
+    pub tag_info_req: AsyncSlot,
+    pub autocomplete: AutocompleteState,
+    pub followed_overrides: HashMap<i64, bool>,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            tab: SearchTab::Illustrations,
+            query: SearchIllustQuery::default(),
+            raw_illusts: Vec::new(),
+            illusts: PaginatedList::illust_grid(),
+            users: PaginatedList::artist_rows(),
+            trending: Arc::from([]),
+            trending_loaded: false,
+            trending_req: AsyncSlot::default(),
+            tag_info: None,
+            tag_info_req: AsyncSlot::default(),
+            autocomplete: AutocompleteState::default(),
+            followed_overrides: HashMap::new(),
+        }
+    }
+}
+
+impl SearchState {
     pub fn recompute_visible_illusts(&mut self) {
         let work_type = self.query.work_type;
         let rating = self.query.rating;
@@ -172,73 +115,25 @@ impl SearchState {
             .filter(|i| illust_matches_search_filters(i, work_type, rating))
             .cloned()
             .collect();
-        self.visible_illusts = Arc::from(filtered);
+        self.illusts.items = Arc::from(filtered);
     }
 
     pub fn sync_lists(&mut self, available_width: f32) {
-        let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
-        let row_count = grid_row_count(self.visible_illusts.len());
-        let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
-        sync_list_rows(
-            &self.illusts_scroll,
-            1,
-            &mut self.synced_illust_rows,
-            row_count,
-            tile_changed,
-        );
-        if tile_changed {
-            self.last_tile_px = tile_px;
-        }
-
-        let user_rows = self.users.len();
-        let artist_tile = artist_row_tile_px(available_width);
-        let artist_tile_changed = (artist_tile - self.last_artist_tile_px).abs() >= 0.5;
-        sync_list_rows(
-            &self.users_scroll,
-            1,
-            &mut self.synced_user_rows,
-            user_rows,
-            artist_tile_changed,
-        );
-        if artist_tile_changed {
-            self.last_artist_tile_px = artist_tile;
-        }
+        self.illusts.sync_illust_grid(available_width);
+        self.users.sync_artist_rows(available_width);
     }
 
     pub fn clear(&mut self) {
-        self.illusts_task = None;
-        self.users_task = None;
-        self.trending_task = None;
-        self.tag_info_task = None;
-        self.autocomplete_task = None;
-        self.illusts_generation.advance();
-        self.users_generation.advance();
-        self.tag_info_generation.advance();
-        self.autocomplete_generation.advance();
         self.raw_illusts.clear();
-        self.visible_illusts = Arc::from([]);
-        self.illusts_next_url = None;
-        self.illusts_status = LoadStatus::Idle;
-        self.illusts_error = None;
-        self.users = Arc::from([]);
-        self.users_next_url = None;
-        self.users_status = LoadStatus::Idle;
-        self.users_error = None;
+        self.illusts.clear();
+        self.users.clear();
         self.trending = Arc::from([]);
-        self.trending_status = TrendingStatus::Unloaded;
+        self.trending_loaded = false;
+        self.trending_req.clear();
         self.tag_info = None;
-        self.autocomplete = Arc::from([]);
-        self.autocomplete_open = false;
-        self.autocomplete_index = None;
+        self.tag_info_req.clear();
+        self.autocomplete.clear();
         self.followed_overrides.clear();
-        sync_list_rows(
-            &self.illusts_scroll,
-            1,
-            &mut self.synced_illust_rows,
-            0,
-            false,
-        );
-        sync_list_rows(&self.users_scroll, 1, &mut self.synced_user_rows, 0, false);
     }
 }
 
@@ -270,9 +165,7 @@ impl WorkspaceView {
     }
 
     pub(in crate::ui) fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
-        if self.search.autocomplete_open || self.search.autocomplete_index.is_some() {
-            self.search.autocomplete_open = false;
-            self.search.autocomplete_index = None;
+        if self.search.autocomplete.dismiss() {
             cx.notify();
         }
     }
@@ -280,20 +173,17 @@ impl WorkspaceView {
     pub(in crate::ui) fn schedule_autocomplete(&mut self, term: &str, cx: &mut Context<Self>) {
         let trimmed = term.trim().to_owned();
         if trimmed.is_empty() {
-            self.search.autocomplete = Arc::from([]);
-            self.search.autocomplete_open = false;
-            self.search.autocomplete_index = None;
-            self.search.autocomplete_task = None;
+            self.search.autocomplete.clear();
             cx.notify();
             return;
         }
         let Some(session) = self.auth.session.clone() else {
             return;
         };
-        let generation = self.search.autocomplete_generation.bump();
+        let generation = self.search.autocomplete.request.begin();
         let client = self.client.clone();
 
-        self.search.autocomplete_task = Some(cx.spawn(async move |this, cx| {
+        self.search.autocomplete.request.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOCOMPLETE_DEBOUNCE).await;
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
@@ -306,13 +196,14 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.search.autocomplete_generation != generation {
+                if !this.search.autocomplete.request.is_current(generation) {
                     return;
                 }
+                this.search.autocomplete.request.finish_ok();
                 if let Ok(tags) = result {
-                    this.search.autocomplete_open = !tags.is_empty();
-                    this.search.autocomplete_index = None;
-                    this.search.autocomplete = Arc::from(tags);
+                    this.search.autocomplete.open = !tags.is_empty();
+                    this.search.autocomplete.index = None;
+                    this.search.autocomplete.items = Arc::from(tags);
                     cx.notify();
                 }
             });
@@ -320,17 +211,17 @@ impl WorkspaceView {
     }
 
     pub(in crate::ui) fn ensure_trending_loaded(&mut self, cx: &mut Context<Self>) {
-        if self.search.trending_status != TrendingStatus::Unloaded {
+        if self.search.trending_loaded || self.search.trending_req.is_loading() {
             return;
         }
         let Some(session) = self.auth.session.clone() else {
             return;
         };
-        self.search.trending_status = TrendingStatus::Loading;
+        let generation = self.search.trending_req.begin();
         let client = self.client.clone();
         cx.notify();
 
-        self.search.trending_task = Some(cx.spawn(async move |this, cx| {
+        self.search.trending_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 async move { client.trending_tags_illust(&token).await }
@@ -341,14 +232,13 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                match result {
-                    Ok(tags) => {
-                        this.search.trending = Arc::from(tags);
-                        this.search.trending_status = TrendingStatus::Loaded;
-                    }
-                    Err(_) => {
-                        this.search.trending_status = TrendingStatus::Unloaded;
-                    }
+                if !this.search.trending_req.is_current(generation) {
+                    return;
+                }
+                this.search.trending_req.finish_ok();
+                if let Ok(tags) = result {
+                    this.search.trending = Arc::from(tags);
+                    this.search.trending_loaded = true;
                 }
                 cx.notify();
             });
@@ -363,13 +253,12 @@ impl WorkspaceView {
         if !self.search.query.word.trim().is_empty() {
             match tab {
                 SearchTab::Illustrations
-                    if self.search.raw_illusts.is_empty()
-                        && self.search.illusts_status.is_idle() =>
+                    if self.search.raw_illusts.is_empty() && !self.search.illusts.is_busy() =>
                 {
                     self.run_search_illusts(false, cx);
                 }
                 SearchTab::Users
-                    if self.search.users.is_empty() && self.search.users_status.is_idle() =>
+                    if self.search.users.items.is_empty() && !self.search.users.is_busy() =>
                 {
                     self.run_search_users(false, cx);
                 }
@@ -387,13 +276,12 @@ impl WorkspaceView {
             .session
             .as_ref()
             .is_some_and(|s| s.user.is_premium);
-        self.search.autocomplete_open = false;
-        self.search.autocomplete_index = None;
+        self.search.autocomplete.dismiss();
 
         if trimmed.is_empty() {
             self.search.raw_illusts.clear();
-            self.search.visible_illusts = Arc::from([]);
-            self.search.users = Arc::from([]);
+            self.search.illusts.items = Arc::from([]);
+            self.search.users.items = Arc::from([]);
             self.search.tag_info = None;
             self.ensure_trending_loaded(cx);
             cx.notify();
@@ -403,21 +291,21 @@ impl WorkspaceView {
         self.load_web_tag_info(&trimmed, cx);
         match self.search.tab {
             SearchTab::Illustrations => {
-                self.search.users = Arc::from([]);
-                self.search.users_next_url = None;
+                self.search.users.items = Arc::from([]);
+                self.search.users.next_url = None;
                 self.run_search_illusts(false, cx);
             }
             SearchTab::Users => {
                 self.search.raw_illusts.clear();
-                self.search.visible_illusts = Arc::from([]);
-                self.search.illusts_next_url = None;
+                self.search.illusts.items = Arc::from([]);
+                self.search.illusts.next_url = None;
                 self.run_search_users(false, cx);
             }
         }
     }
 
     fn load_web_tag_info(&mut self, word: &str, cx: &Context<Self>) {
-        let generation = self.search.tag_info_generation.bump();
+        let generation = self.search.tag_info_req.begin();
         self.search.tag_info = None;
         let client = self.client.clone();
         let cookie = self
@@ -427,14 +315,15 @@ impl WorkspaceView {
             .and_then(|s| s.php_session_id.clone());
         let word_owned = word.to_owned();
 
-        self.search.tag_info_task = Some(cx.spawn(async move |this, cx| {
+        self.search.tag_info_req.task = Some(cx.spawn(async move |this, cx| {
             let result = client
                 .web_search_tag_info(cookie.as_ref(), &word_owned)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.search.tag_info_generation != generation {
+                if !this.search.tag_info_req.is_current(generation) {
                     return;
                 }
+                this.search.tag_info_req.finish_ok();
                 if let Ok(info) = result {
                     this.search.tag_info = Some(info);
                     cx.notify();
@@ -453,36 +342,20 @@ impl WorkspaceView {
         self.search.query.is_premium = session.user.is_premium;
 
         let (generation, next_url) = if load_more {
-            if !self.search.illusts_status.is_idle() {
-                return;
-            }
-            let Some(cursor) = self.search.illusts_next_url.clone() else {
+            let Some((generation, cursor)) = self.search.illusts.begin_load_more() else {
                 return;
             };
-            self.search.illusts_status = LoadStatus::LoadingMore;
-            (self.search.illusts_generation, Some(cursor))
+            (generation, Some(cursor))
         } else {
             self.search.raw_illusts.clear();
-            self.search.visible_illusts = Arc::from([]);
-            self.search.illusts_next_url = None;
-            self.search.illusts_status = LoadStatus::Loading;
-            self.search.illusts_error = None;
-            sync_list_rows(
-                &self.search.illusts_scroll,
-                1,
-                &mut self.search.synced_illust_rows,
-                0,
-                false,
-            );
-            self.search.illusts_scroll.scroll_to(ListOffset::default());
-            (self.search.illusts_generation.bump(), None)
+            (self.search.illusts.reset_for_reload(), None)
         };
 
         let query = self.search.query.clone();
         let client = self.client.clone();
         cx.notify();
 
-        self.search.illusts_task = Some(cx.spawn(async move |this, cx| {
+        self.search.illusts.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let q = query.clone();
@@ -499,17 +372,17 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.search.illusts_generation != generation {
+                if !this.search.illusts.request.is_current(generation) {
                     return;
                 }
-                this.search.illusts_status = LoadStatus::Idle;
                 match result {
                     Ok(page) => this.append_search_illusts_page(page, load_more),
                     Err(error) if error.requires_reauth() => {
+                        this.search.illusts.request.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        this.search.illusts_error = Some(error.to_string());
+                        this.search.illusts.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
@@ -527,9 +400,10 @@ impl WorkspaceView {
                 self.search.raw_illusts.push(illust);
             }
         }
-        self.search.illusts_next_url = page.next_url.filter(|u| !u.trim().is_empty());
+        self.search.illusts.next_url = page.next_url.filter(|u| !u.trim().is_empty());
+        self.search.illusts.loaded_once = true;
+        self.search.illusts.request.finish_ok();
         self.search.recompute_visible_illusts();
-        self.search.illusts_error = None;
     }
 
     pub(super) fn run_search_users(&mut self, load_more: bool, cx: &mut Context<Self>) {
@@ -542,34 +416,18 @@ impl WorkspaceView {
         }
 
         let (generation, next_url) = if load_more {
-            if !self.search.users_status.is_idle() {
-                return;
-            }
-            let Some(cursor) = self.search.users_next_url.clone() else {
+            let Some((generation, cursor)) = self.search.users.begin_load_more() else {
                 return;
             };
-            self.search.users_status = LoadStatus::LoadingMore;
-            (self.search.users_generation, Some(cursor))
+            (generation, Some(cursor))
         } else {
-            self.search.users = Arc::from([]);
-            self.search.users_next_url = None;
-            self.search.users_status = LoadStatus::Loading;
-            self.search.users_error = None;
-            sync_list_rows(
-                &self.search.users_scroll,
-                1,
-                &mut self.search.synced_user_rows,
-                0,
-                false,
-            );
-            self.search.users_scroll.scroll_to(ListOffset::default());
-            (self.search.users_generation.bump(), None)
+            (self.search.users.reset_for_reload(), None)
         };
 
         let client = self.client.clone();
         cx.notify();
 
-        self.search.users_task = Some(cx.spawn(async move |this, cx| {
+        self.search.users.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let w = word.clone();
@@ -586,39 +444,29 @@ impl WorkspaceView {
                 if let Some(fresh) = refreshed {
                     this.persist_refreshed_session(fresh);
                 }
-                if this.search.users_generation != generation {
+                if !this.search.users.request.is_current(generation) {
                     return;
                 }
-                this.search.users_status = LoadStatus::Idle;
                 match result {
-                    Ok(page) => this.append_search_users_page(page, load_more),
+                    Ok(page) => {
+                        this.search.users.apply_page(
+                            page.user_previews,
+                            page.next_url,
+                            !load_more,
+                            |u| u.user.id,
+                        );
+                    }
                     Err(error) if error.requires_reauth() => {
+                        this.search.users.request.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        this.search.users_error = Some(error.to_string());
+                        this.search.users.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
             });
         }));
-    }
-
-    fn append_search_users_page(&mut self, page: UserPreviewsPage, load_more: bool) {
-        let mut combined: Vec<UserPreview> = if load_more {
-            self.search.users.to_vec()
-        } else {
-            Vec::with_capacity(page.user_previews.len())
-        };
-        let mut seen: HashSet<i64> = combined.iter().map(|u| u.user.id).collect();
-        for preview in page.user_previews {
-            if seen.insert(preview.user.id) {
-                combined.push(preview);
-            }
-        }
-        self.search.users = Arc::from(combined);
-        self.search.users_next_url = page.next_url.filter(|u| !u.trim().is_empty());
-        self.search.users_error = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -703,7 +551,7 @@ mod tests {
     #[test]
     fn step_autocomplete_wraps_within_visible_suggestions() {
         let mut state = SearchState::default();
-        assert_eq!(state.step_autocomplete(true), None);
+        assert_eq!(state.autocomplete.step(true), None);
 
         let tags: Vec<PixivTag> = (0..12)
             .map(|i| PixivTag {
@@ -711,15 +559,15 @@ mod tests {
                 translated_name: None,
             })
             .collect();
-        state.autocomplete = Arc::from(tags);
+        state.autocomplete.items = Arc::from(tags);
 
-        assert_eq!(state.step_autocomplete(true), Some(0));
-        assert_eq!(state.step_autocomplete(true), Some(1));
-        assert_eq!(state.step_autocomplete(false), Some(0));
+        assert_eq!(state.autocomplete.step(true), Some(0));
+        assert_eq!(state.autocomplete.step(true), Some(1));
+        assert_eq!(state.autocomplete.step(false), Some(0));
         assert_eq!(
-            state.step_autocomplete(false),
+            state.autocomplete.step(false),
             Some(AUTOCOMPLETE_MAX_VISIBLE - 1)
         );
-        assert_eq!(state.step_autocomplete(true), Some(0));
+        assert_eq!(state.autocomplete.step(true), Some(0));
     }
 }

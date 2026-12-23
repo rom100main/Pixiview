@@ -261,7 +261,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.search.autocomplete_open || self.search.autocomplete.is_empty() {
+        if !self.search.autocomplete.open || self.search.autocomplete.items.is_empty() {
             return;
         }
         let mods = event.keystroke.modifiers;
@@ -271,21 +271,25 @@ impl WorkspaceView {
         match event.keystroke.key.as_str() {
             "down" => {
                 cx.stop_propagation();
-                self.search.step_autocomplete(true);
+                self.search.autocomplete.step(true);
                 cx.notify();
             }
             "up" => {
                 cx.stop_propagation();
-                self.search.step_autocomplete(false);
+                self.search.autocomplete.step(false);
                 cx.notify();
             }
             "enter" => {
-                if let Some(ix) = self.search.autocomplete_index
-                    && let Some(tag_name) = self.search.autocomplete.get(ix).map(|t| t.name.clone())
+                if let Some(ix) = self.search.autocomplete.index
+                    && let Some(tag_name) = self
+                        .search
+                        .autocomplete
+                        .items
+                        .get(ix)
+                        .map(|t| t.name.clone())
                 {
                     cx.stop_propagation();
-                    self.search.autocomplete_open = false;
-                    self.search.autocomplete_index = None;
+                    self.search.autocomplete.dismiss();
                     self.open_search_tag(&tag_name, window, cx);
                     window.focus(&self.keyboard_focus, cx);
                 }
@@ -318,15 +322,15 @@ impl WorkspaceView {
                 columns: GRID_COLUMNS,
             },
             Page::Home => ContentLayout::Grid {
-                count: self.feeds.home.illusts.len(),
+                count: self.feeds.home.items.len(),
                 columns: GRID_COLUMNS,
             },
             Page::Rankings => ContentLayout::Grid {
-                count: self.feeds.rankings.illusts.len(),
+                count: self.feeds.rankings.items.len(),
                 columns: GRID_COLUMNS,
             },
             Page::Feed => ContentLayout::Grid {
-                count: self.feeds.feed.illusts.len(),
+                count: self.feeds.feed.items.len(),
                 columns: GRID_COLUMNS,
             },
             Page::Search => match self.search.tab {
@@ -337,28 +341,28 @@ impl WorkspaceView {
                     }
                 }
                 SearchTab::Illustrations => ContentLayout::Grid {
-                    count: self.search.visible_illusts.len(),
+                    count: self.search.illusts.items.len(),
                     columns: GRID_COLUMNS,
                 },
                 SearchTab::Users => ContentLayout::List {
-                    count: self.search.users.len(),
+                    count: self.search.users.items.len(),
                 },
             },
             Page::Artist(_) => match self.artist.tab {
                 ArtistTab::Similar => ContentLayout::List {
-                    count: self.artist.similar.len(),
+                    count: self.artist.similar.items.len(),
                 },
                 tab => ContentLayout::Grid {
                     count: self
                         .artist
                         .works_feed(tab)
-                        .map_or(0, |feed| feed.illusts.len()),
+                        .map_or(0, |feed| feed.items.len()),
                     columns: GRID_COLUMNS,
                 },
             },
             Page::IllustDetail(_) => match self.detail.right_mode {
                 DetailRightPaneMode::Metadata => ContentLayout::Grid {
-                    count: self.detail.related.len(),
+                    count: self.detail.related.items.len(),
                     columns: DETAIL_RELATED_COLUMNS,
                 },
                 DetailRightPaneMode::Comments => ContentLayout::Detail,
@@ -473,10 +477,10 @@ impl WorkspaceView {
                 .focus_handle(cx)
                 .focus(window, cx);
         } else {
-            if !self.search.autocomplete.is_empty()
+            if !self.search.autocomplete.items.is_empty()
                 && !self.global_search_input.read(cx).value().trim().is_empty()
             {
-                self.search.autocomplete_open = true;
+                self.search.autocomplete.open = true;
             }
             self.global_search_input
                 .read(cx)
@@ -665,12 +669,14 @@ impl WorkspaceView {
                     SearchTab::Illustrations if !self.search.query.word.trim().is_empty() => {
                         let row = index / GRID_COLUMNS;
                         self.search
-                            .illusts_scroll
+                            .illusts
+                            .scroll
                             .scroll_to_reveal_item(row.saturating_add(1));
                     }
                     SearchTab::Users => {
                         self.search
-                            .users_scroll
+                            .users
+                            .scroll
                             .scroll_to_reveal_item(index.saturating_add(1));
                     }
                     SearchTab::Illustrations => {}
@@ -678,7 +684,8 @@ impl WorkspaceView {
                 Page::Artist(_) => match self.artist.tab {
                     ArtistTab::Similar => {
                         self.artist
-                            .similar_scroll
+                            .similar
+                            .scroll
                             .scroll_to_reveal_item(index.saturating_add(1));
                     }
                     tab => {
@@ -692,7 +699,8 @@ impl WorkspaceView {
                     if self.detail.right_mode == DetailRightPaneMode::Metadata {
                         let row = index / DETAIL_RELATED_COLUMNS;
                         self.detail
-                            .metadata_scroll
+                            .related
+                            .scroll
                             .scroll_to_reveal_item(row.saturating_add(1));
                     }
                 }
@@ -707,23 +715,23 @@ impl WorkspaceView {
                 let illust_idx = *self.browse.illust_indices.get(index)?;
                 self.browse.index.as_ref()?.illust(illust_idx).map(|c| c.id)
             }
-            Page::Home => self.feeds.home.illusts.get(index).map(|i| i.id),
-            Page::Rankings => self.feeds.rankings.illusts.get(index).map(|i| i.id),
-            Page::Feed => self.feeds.feed.illusts.get(index).map(|i| i.id),
+            Page::Home => self.feeds.home.items.get(index).map(|i| i.id),
+            Page::Rankings => self.feeds.rankings.items.get(index).map(|i| i.id),
+            Page::Feed => self.feeds.feed.items.get(index).map(|i| i.id),
             Page::Search if self.search.tab == SearchTab::Illustrations => {
                 if self.search.query.word.trim().is_empty() {
                     self.search.trending.get(index).map(|t| t.illust.id)
                 } else {
-                    self.search.visible_illusts.get(index).map(|i| i.id)
+                    self.search.illusts.items.get(index).map(|i| i.id)
                 }
             }
             Page::Artist(_) => self
                 .artist
                 .works_feed(self.artist.tab)
-                .and_then(|feed| feed.illusts.get(index))
+                .and_then(|feed| feed.items.get(index))
                 .map(|i| i.id),
             Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
-                self.detail.related.get(index).map(|i| i.id)
+                self.detail.related.items.get(index).map(|i| i.id)
             }
             _ => None,
         }
@@ -732,22 +740,22 @@ impl WorkspaceView {
     fn focused_content_remote_illust(&self) -> Option<&PixivIllust> {
         let index = self.keyboard.cursor(KeyboardRegion::Content)?;
         match self.nav.page {
-            Page::Home => self.feeds.home.illusts.get(index),
-            Page::Rankings => self.feeds.rankings.illusts.get(index),
-            Page::Feed => self.feeds.feed.illusts.get(index),
+            Page::Home => self.feeds.home.items.get(index),
+            Page::Rankings => self.feeds.rankings.items.get(index),
+            Page::Feed => self.feeds.feed.items.get(index),
             Page::Search if self.search.tab == SearchTab::Illustrations => {
                 if self.search.query.word.trim().is_empty() {
                     self.search.trending.get(index).map(|t| &t.illust)
                 } else {
-                    self.search.visible_illusts.get(index)
+                    self.search.illusts.items.get(index)
                 }
             }
             Page::Artist(_) => self
                 .artist
                 .works_feed(self.artist.tab)
-                .and_then(|feed| feed.illusts.get(index)),
+                .and_then(|feed| feed.items.get(index)),
             Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
-                self.detail.related.get(index)
+                self.detail.related.items.get(index)
             }
             _ => None,
         }
@@ -807,12 +815,12 @@ impl WorkspaceView {
                         }
                     }
                     Page::Search if self.search.tab == SearchTab::Users => {
-                        if let Some(uid) = self.search.users.get(index).map(|u| u.user.id) {
+                        if let Some(uid) = self.search.users.items.get(index).map(|u| u.user.id) {
                             self.navigate_to(Page::Artist(uid), cx);
                         }
                     }
                     Page::Artist(_) if self.artist.tab == ArtistTab::Similar => {
-                        if let Some(uid) = self.artist.similar.get(index).map(|u| u.user.id) {
+                        if let Some(uid) = self.artist.similar.items.get(index).map(|u| u.user.id) {
                             self.navigate_to(Page::Artist(uid), cx);
                         }
                     }
@@ -945,12 +953,12 @@ impl WorkspaceView {
                 Page::Search if self.search.tab == SearchTab::Users => self
                     .keyboard
                     .cursor(KeyboardRegion::Content)
-                    .and_then(|ix| self.search.users.get(ix))
+                    .and_then(|ix| self.search.users.items.get(ix))
                     .map(|u| u.user.clone()),
                 Page::Artist(_) if self.artist.tab == ArtistTab::Similar => self
                     .keyboard
                     .cursor(KeyboardRegion::Content)
-                    .and_then(|ix| self.artist.similar.get(ix))
+                    .and_then(|ix| self.artist.similar.items.get(ix))
                     .map(|u| u.user.clone()),
                 _ => self.focused_content_remote_illust().map(|i| i.user.clone()),
             }

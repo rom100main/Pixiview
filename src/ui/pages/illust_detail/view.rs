@@ -39,7 +39,7 @@ pub(super) fn format_short_date(raw: &str) -> &str {
 impl WorkspaceView {
     fn render_detail_image_viewer(&self, cx: &Context<Self>) -> AnyElement {
         let total = self.detail.page_urls.len();
-        if self.detail.detail_status.is_loading() && total == 0 {
+        if self.detail.detail_req.is_loading() && total == 0 {
             return v_flex()
                 .flex_1()
                 .min_w_0()
@@ -502,7 +502,7 @@ impl WorkspaceView {
                     .child("Recommended"),
             );
 
-        if self.detail.related_status.is_loading() && self.detail.related.is_empty() {
+        if self.detail.related.is_loading() && self.detail.related.items.is_empty() {
             section = section.child(
                 h_flex()
                     .w_full()
@@ -510,7 +510,7 @@ impl WorkspaceView {
                     .justify_center()
                     .child(Spinner::new().small().color(cx.theme().primary)),
             );
-        } else if self.detail.related.is_empty() {
+        } else if self.detail.related.items.is_empty() {
             section = section.child(
                 div()
                     .text_xs()
@@ -534,7 +534,7 @@ impl WorkspaceView {
             .pb_2()
             .gap_3()
             .child(self.render_detail_action_bar(illust, cx))
-            .when_some(self.detail.error.as_ref(), |c, err| {
+            .when_some(self.detail.detail_req.error.as_ref(), |c, err| {
                 c.child(Alert::error("detail-action-error", err.clone()))
             })
             .child(
@@ -583,12 +583,12 @@ impl WorkspaceView {
     }
 
     fn render_related_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.detail.related.len();
+        let total = self.detail.related.items.len();
         let total_rows = total.div_ceil(2);
 
         if row_index.saturating_add(2) >= total_rows
-            && self.detail.related_next_url.is_some()
-            && self.detail.related_status.is_idle()
+            && self.detail.related.has_next_page()
+            && !self.detail.related.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -602,7 +602,7 @@ impl WorkspaceView {
         let end = start.saturating_add(2).min(total);
         let mut row = h_flex().w_full().px_4().gap_2().pb_2();
         let mut rendered = 0_usize;
-        if let Some(slice) = self.detail.related.get(start..end) {
+        if let Some(slice) = self.detail.related.items.get(start..end) {
             for (offset, item) in slice.iter().enumerate() {
                 rendered = rendered.saturating_add(1);
                 let data = CardData::from_remote(item);
@@ -622,24 +622,21 @@ impl WorkspaceView {
         v_flex()
             .w_full()
             .child(row)
-            .when(
-                is_last && self.detail.related_status.is_loading_more(),
-                |c| {
-                    c.child(
-                        h_flex()
-                            .w_full()
-                            .py_3()
-                            .justify_center()
-                            .child(Spinner::new().small().color(cx.theme().primary)),
-                    )
-                },
-            )
+            .when(is_last && self.detail.related.is_loading_more(), |c| {
+                c.child(
+                    h_flex()
+                        .w_full()
+                        .py_3()
+                        .justify_center()
+                        .child(Spinner::new().small().color(cx.theme().primary)),
+                )
+            })
             .when(is_last, Styled::pb_2)
             .into_any_element()
     }
 
     fn render_detail_metadata_pane(&self, cx: &Context<Self>) -> AnyElement {
-        let scroll = self.detail.metadata_scroll.clone();
+        let scroll = self.detail.related.scroll.clone();
         div()
             .relative()
             .w(px(DETAIL_RIGHT_PANEL_PX))
@@ -665,7 +662,7 @@ impl WorkspaceView {
     }
 
     pub fn render_illust_detail_page(&self, cx: &Context<Self>) -> AnyElement {
-        if let Some(error) = &self.detail.error
+        if let Some(error) = &self.detail.detail_req.error
             && self.detail.illust.is_none()
         {
             return v_flex()

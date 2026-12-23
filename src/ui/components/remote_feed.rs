@@ -1,112 +1,18 @@
 //! Shared paginated remote illustration feed state and automatic OAuth refresh loader
 //! powering Home (Discovery), Rankings, and Following Feed.
-use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
 
-use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
+use gpui_kit::{Context, Window};
 
 use crate::auth::{StoredSession, save_session};
 use crate::pixiv::{
-    AccessToken, ApiError, AuthSession, BookmarkPage, FollowRestrict, PixivClient, PixivIllust,
-    RankingMode,
+    AccessToken, ApiError, AuthSession, FollowRestrict, PixivClient, PixivIllust, RankingMode,
 };
-use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
-use crate::ui::{Generation, WorkspaceView};
+use crate::ui::WorkspaceView;
+use crate::ui::async_state::PaginatedList;
 
 /// Paginated list state for any remote 6-wide Pixiv illustration grid.
-pub struct RemoteFeedState {
-    pub illusts: Arc<[PixivIllust]>,
-    pub next_url: Option<String>,
-    pub loading: bool,
-    pub loading_more: bool,
-    pub loaded_once: bool,
-    pub error: Option<String>,
-    pub generation: Generation,
-    pub task: Option<Task<()>>,
-    pub scroll: ListState,
-    pub synced_rows: usize,
-    pub last_tile_px: f32,
-}
-
-impl Default for RemoteFeedState {
-    fn default() -> Self {
-        Self {
-            illusts: Arc::from([]),
-            next_url: None,
-            loading: false,
-            loading_more: false,
-            loaded_once: false,
-            error: None,
-            generation: Generation::default(),
-            task: None,
-            scroll: ListState::new(1, ListAlignment::Top, px(360.)),
-            synced_rows: 0,
-            last_tile_px: 150.0,
-        }
-    }
-}
-
-impl RemoteFeedState {
-    pub fn sync_list(&mut self, available_width: f32) {
-        let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
-        let row_count = grid_row_count(self.illusts.len());
-        let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
-        sync_list_rows(
-            &self.scroll,
-            1,
-            &mut self.synced_rows,
-            row_count,
-            tile_changed,
-        );
-        if tile_changed {
-            self.last_tile_px = tile_px;
-        }
-    }
-
-    pub fn reset_for_reload(&mut self) -> Generation {
-        self.illusts = Arc::from([]);
-        self.next_url = None;
-        self.loading = true;
-        self.loading_more = false;
-        self.error = None;
-        sync_list_rows(&self.scroll, 1, &mut self.synced_rows, 0, false);
-        self.scroll.scroll_to(ListOffset::default());
-        self.generation.bump()
-    }
-
-    pub fn append_page(&mut self, page: BookmarkPage, replace: bool) {
-        let mut combined: Vec<PixivIllust> = if replace {
-            Vec::with_capacity(page.illusts.len())
-        } else {
-            self.illusts.to_vec()
-        };
-        let mut seen: HashSet<i64> = combined.iter().map(|i| i.id).collect();
-        for illust in page.illusts {
-            if seen.insert(illust.id) {
-                combined.push(illust);
-            }
-        }
-        self.illusts = Arc::from(combined);
-        self.next_url = page.next_url.filter(|u| !u.trim().is_empty());
-        self.loading = false;
-        self.loading_more = false;
-        self.loaded_once = true;
-        self.error = None;
-    }
-
-    pub fn clear(&mut self) {
-        self.task = None;
-        self.generation.advance();
-        self.illusts = Arc::from([]);
-        self.next_url = None;
-        self.loading = false;
-        self.loading_more = false;
-        self.loaded_once = false;
-        self.error = None;
-        sync_list_rows(&self.scroll, 1, &mut self.synced_rows, 0, false);
-    }
-}
+pub type RemoteFeedState = PaginatedList<PixivIllust>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedKind {
@@ -208,14 +114,14 @@ impl WorkspaceView {
 
     pub(in crate::ui) fn sync_remote_lists(&mut self, window: &Window) {
         let width = Self::central_available_width(window);
-        self.feeds.home.sync_list(width);
-        self.feeds.rankings.sync_list(width);
-        self.feeds.feed.sync_list(width);
+        self.feeds.home.sync_illust_grid(width);
+        self.feeds.rankings.sync_illust_grid(width);
+        self.feeds.feed.sync_illust_grid(width);
     }
 
     pub(in crate::ui) fn ensure_feed_loaded(&mut self, kind: FeedKind, cx: &mut Context<Self>) {
         let state = self.feeds.get(kind);
-        if state.loaded_once || state.loading {
+        if state.loaded_once || state.is_loading() {
             return;
         }
         self.load_remote_feed(kind, false, cx);
@@ -236,14 +142,10 @@ impl WorkspaceView {
         let state = self.feeds.get_mut(kind);
 
         let (generation, next_url) = if load_more {
-            if state.loading || state.loading_more {
-                return;
-            }
-            let Some(cursor) = state.next_url.clone() else {
+            let Some((generation, cursor)) = state.begin_load_more() else {
                 return;
             };
-            state.loading_more = true;
-            (state.generation, Some(cursor))
+            (generation, Some(cursor))
         } else {
             (state.reset_for_reload(), None)
         };
@@ -251,7 +153,7 @@ impl WorkspaceView {
         let client = self.client.clone();
         cx.notify();
 
-        state.task = Some(cx.spawn(async move |this, cx| {
+        state.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let cursor = next_url.clone();
                 let client = client.clone();
@@ -282,20 +184,17 @@ impl WorkspaceView {
                     this.persist_refreshed_session(fresh);
                 }
                 let state = this.feeds.get_mut(kind);
-                if state.generation != generation {
+                if !state.request.is_current(generation) {
                     return;
                 }
                 match result {
-                    Ok(page) => state.append_page(page, !load_more),
+                    Ok(page) => state.apply_page(page.illusts, page.next_url, !load_more, |i| i.id),
                     Err(error) if error.requires_reauth() => {
-                        state.loading = false;
-                        state.loading_more = false;
+                        state.request.finish_ok();
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
-                        state.loading = false;
-                        state.loading_more = false;
-                        state.error = Some(error.to_string());
+                        state.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
