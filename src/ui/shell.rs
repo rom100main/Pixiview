@@ -338,12 +338,12 @@ impl WorkspaceView {
         side.into_any_element()
     }
 
-    fn active_page_content(&self, cx: &Context<Self>) -> AnyElement {
+    fn active_page_content(&self) -> AnyElement {
         match &self.nav.page {
             Page::Bookmarks => self.bookmarks.clone().into_any_element(),
             Page::Home | Page::Rankings | Page::Feed => self.feeds.clone().into_any_element(),
             Page::Search => self.search.clone().into_any_element(),
-            Page::IllustDetail(_) => self.render_illust_detail_page(cx),
+            Page::IllustDetail(_) => self.detail.clone().into_any_element(),
             Page::Artist(_) => self.artist.clone().into_any_element(),
         }
     }
@@ -394,7 +394,7 @@ impl WorkspaceView {
                         .min_w_0()
                         .h_full()
                         .min_h_0()
-                        .child(self.active_page_content(cx)),
+                        .child(self.active_page_content()),
                 )
                 .child(self.editor.clone())
                 .into_any_element();
@@ -562,7 +562,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_detail_lists(window);
+        let lightbox_open = self.detail.read(cx).is_lightbox_open();
         let root = v_flex()
             .id("pixiview-workspace")
             .key_context(self.workspace_key_context(cx))
@@ -577,8 +577,8 @@ impl Render for WorkspaceView {
             .when_some(self.render_autocomplete_overlay(cx), |root, overlay| {
                 root.child(overlay)
             })
-            .when_some(self.render_illust_lightbox(cx), |root, lightbox| {
-                root.child(lightbox)
+            .when(lightbox_open, |root| {
+                root.child(self.lightbox_overlay.clone())
             });
         Self::bind_keyboard_actions(root, cx)
     }

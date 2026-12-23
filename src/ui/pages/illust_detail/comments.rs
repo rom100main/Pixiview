@@ -17,13 +17,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, list, px, rems,
 };
 
-use super::DetailRightPaneMode;
 use super::view::{DETAIL_RIGHT_PANEL_PX, format_short_date};
+use super::{DetailRightPaneMode, IllustDetailView};
 use crate::pixiv::IllustComment;
-use crate::ui::WorkspaceView;
+use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
 
-impl WorkspaceView {
+impl IllustDetailView {
     pub(super) fn render_comment_item(comment: &IllustComment, cx: &Context<Self>) -> AnyElement {
         let user_id = comment.user.id;
         let stamp_url = comment
@@ -68,8 +68,11 @@ impl WorkspaceView {
                                     .font_semibold()
                                     .text_color(cx.theme().foreground)
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.navigate_to(Page::Artist(user_id), cx);
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(NavEvent::OpenPage {
+                                            page: Page::Artist(user_id),
+                                            detail_context: None,
+                                        });
                                     }))
                                     .child(comment.user.name.clone()),
                             )
@@ -124,12 +127,12 @@ impl WorkspaceView {
                             .text_color(cx.theme().muted_foreground)
                             .child("Comments"),
                     )
-                    .when(self.detail.comments.is_loading(), |r| {
+                    .when(self.state.comments.is_loading(), |r| {
                         r.child(Spinner::new().small().color(cx.theme().primary))
                     }),
             );
 
-        if self.detail.comments.items.is_empty() && !self.detail.comments.is_loading() {
+        if self.state.comments.items.is_empty() && !self.state.comments.is_loading() {
             return section
                 .child(
                     div()
@@ -140,11 +143,11 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        for comment in self.detail.comments.items.iter().take(3) {
+        for comment in self.state.comments.items.iter().take(3) {
             section = section.child(Self::render_comment_item(comment, cx));
         }
 
-        if !self.detail.comments.items.is_empty() {
+        if !self.state.comments.items.is_empty() {
             section = section.child(
                 div().pt_1().child(
                     Button::new("detail-see-more-comments")
@@ -154,7 +157,7 @@ impl WorkspaceView {
                         .icon(IconName::MessageSquare)
                         .label("See more comments")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_detail_right_mode(DetailRightPaneMode::Comments, cx);
+                            this.set_right_mode(DetailRightPaneMode::Comments, cx);
                         })),
                 ),
             );
@@ -164,7 +167,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_detail_comments_pane(&self, cx: &Context<Self>) -> AnyElement {
-        let scroll = self.detail.comments.scroll.clone();
+        let scroll = self.state.comments.scroll.clone();
         v_flex()
             .w(px(DETAIL_RIGHT_PANEL_PX))
             .h_full()
@@ -188,7 +191,7 @@ impl WorkspaceView {
                             .tooltip("Back to details")
                             .accessibility_label("Back to details")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_detail_right_mode(DetailRightPaneMode::Metadata, cx);
+                                this.set_right_mode(DetailRightPaneMode::Metadata, cx);
                             })),
                     )
                     .child(
@@ -209,19 +212,19 @@ impl WorkspaceView {
                         list(
                             scroll.clone(),
                             cx.processor(|this, idx: usize, _, cx| {
-                                let total = this.detail.comments.items.len();
+                                let total = this.state.comments.items.len();
                                 if idx.saturating_add(4) >= total
-                                    && this.detail.comments.has_next_page()
-                                    && !this.detail.comments.is_busy()
+                                    && this.state.comments.has_next_page()
+                                    && !this.state.comments.is_busy()
                                 {
                                     cx.spawn(async move |this, cx| {
                                         let _ = this.update(cx, |this, cx| {
-                                            this.load_more_detail_comments(cx);
+                                            this.load_more_comments(cx);
                                         });
                                     })
                                     .detach();
                                 }
-                                let Some(comment) = this.detail.comments.items.get(idx) else {
+                                let Some(comment) = this.state.comments.items.get(idx) else {
                                     return div().into_any_element();
                                 };
                                 let is_last = idx.saturating_add(1) == total;
@@ -230,7 +233,7 @@ impl WorkspaceView {
                                     .px_4()
                                     .child(Self::render_comment_item(comment, cx))
                                     .when(
-                                        is_last && this.detail.comments.is_loading_more(),
+                                        is_last && this.state.comments.is_loading_more(),
                                         |col| {
                                             col.child(
                                                 h_flex().w_full().py_3().justify_center().child(

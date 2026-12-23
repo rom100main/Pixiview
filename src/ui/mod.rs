@@ -1,4 +1,4 @@
-//! Desktop UI workspace composed of isolated GPUI entities and domain-scoped feature modules.
+//! Desktop UI workspace shell composing isolated GPUI page/panel entities and shared services.
 mod async_state;
 mod auth;
 mod autocomplete;
@@ -23,7 +23,6 @@ use gpui_kit::{
 };
 
 use self::autocomplete::{AUTOCOMPLETE_DEBOUNCE, AutocompleteState};
-use self::components::illust_card::CardActions;
 use self::components::remote_feed::{FeedKind, fetch_with_session_refresh};
 use self::events::{AppEvent, NavEvent};
 use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
@@ -32,11 +31,11 @@ use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileView;
 use self::pages::bookmarks::BookmarksView;
 use self::pages::feeds::FeedsView;
-use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
+use self::pages::illust_detail::{ContextIllustItem, IllustDetailView, LightboxOverlayView};
 use self::pages::search::SearchView;
 use self::services::AppServices;
 use crate::db::BookmarkStore;
-use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, PixivIllust};
+use crate::pixiv::{BookmarkRestrict, PixivClient, PixivIllust};
 
 /// Left sidebar width (`w_56` = 14rem = 224px).
 const LEFT_SIDEBAR_PX: f32 = 224.0;
@@ -81,7 +80,7 @@ impl Default for NavState {
     }
 }
 
-/// Root desktop view for Pixiview.
+/// Root desktop shell coordinating top-level navigation, shortcuts, and child page entities.
 pub struct WorkspaceView {
     services: Entity<AppServices>,
     nav: NavState,
@@ -90,24 +89,17 @@ pub struct WorkspaceView {
     feeds: Entity<FeedsView>,
     bookmarks: Entity<BookmarksView>,
     search: Entity<SearchView>,
-    detail: IllustDetailState,
+    detail: Entity<IllustDetailView>,
+    lightbox_overlay: Entity<LightboxOverlayView>,
     artist: Entity<ArtistProfileView>,
     editor: Entity<BookmarkEditorView>,
     global_search_input: Entity<InputState>,
     following_scroll: UniformListScrollHandle,
     keyboard_focus: FocusHandle,
-    lightbox_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl WorkspaceView {
-    pub(in crate::ui) const CARD_ACTIONS: CardActions<Self> = CardActions {
-        open_illust: |this, id, _, cx| this.open_illust_from_active_list(id, cx),
-        open_artist: |this, id, _, cx| this.navigate_to(Page::Artist(id), cx),
-        favorite: |this, id, _, cx| this.on_card_favorite_clicked(id, cx),
-        edit: |this, id, _, cx| this.open_bookmark_editor_by_id(id, cx),
-    };
-
     #[must_use]
     pub fn new(
         client: PixivClient,
@@ -124,6 +116,9 @@ impl WorkspaceView {
         let bookmarks_sub = cx.subscribe_in(&bookmarks, window, Self::on_nav_event);
         let search = cx.new(|cx| SearchView::new(services.clone(), window, cx));
         let search_sub = cx.subscribe_in(&search, window, Self::on_nav_event);
+        let detail = cx.new(|cx| IllustDetailView::new(services.clone(), cx));
+        let detail_sub = cx.subscribe_in(&detail, window, Self::on_nav_event);
+        let lightbox_overlay = cx.new(|_| LightboxOverlayView::new(detail.clone()));
         let artist = cx.new(|cx| ArtistProfileView::new(services.clone(), cx));
         let artist_sub = cx.subscribe_in(&artist, window, Self::on_nav_event);
         let editor = cx.new(|cx| BookmarkEditorView::new(services.clone(), window, cx));
@@ -134,15 +129,6 @@ impl WorkspaceView {
         });
         let global_search_sub =
             cx.subscribe_in(&global_search_input, window, Self::on_global_search_event);
-        let subscriptions = vec![
-            services_sub,
-            feeds_sub,
-            bookmarks_sub,
-            search_sub,
-            artist_sub,
-            editor_sub,
-            global_search_sub,
-        ];
 
         Self {
             services,
@@ -152,14 +138,23 @@ impl WorkspaceView {
             feeds,
             bookmarks,
             search,
-            detail: IllustDetailState::default(),
+            detail,
+            lightbox_overlay,
             artist,
             editor,
             global_search_input,
             following_scroll: UniformListScrollHandle::new(),
             keyboard_focus: cx.focus_handle(),
-            lightbox_focus: cx.focus_handle(),
-            _subscriptions: subscriptions,
+            _subscriptions: vec![
+                services_sub,
+                feeds_sub,
+                bookmarks_sub,
+                search_sub,
+                detail_sub,
+                artist_sub,
+                editor_sub,
+                global_search_sub,
+            ],
         }
     }
 
@@ -176,21 +171,14 @@ impl WorkspaceView {
             }
             AppEvent::SessionSignedOut => {
                 self.autocomplete.clear();
-                self.detail.clear();
                 self.nav.history.clear();
                 cx.notify();
             }
             AppEvent::SessionUpdated
             | AppEvent::SyncUpdated
             | AppEvent::IndexReloaded
-            | AppEvent::ArtistFollowMutated => {
-                cx.notify();
-            }
-            AppEvent::BookmarkMutated {
-                illust_id,
-                bookmarked,
-            } => {
-                self.set_remote_bookmarked_flag(*illust_id, *bookmarked);
+            | AppEvent::ArtistFollowMutated
+            | AppEvent::BookmarkMutated { .. } => {
                 cx.notify();
             }
         }
@@ -223,14 +211,21 @@ impl WorkspaceView {
                     .cloned()
                     .or_else(|| self.find_cached_illust(*illust_id, cx));
                 if *add_if_unbookmarked {
-                    self.set_remote_bookmarked_flag(*illust_id, true);
+                    self.services.update(cx, |_, cx| {
+                        AppServices::notify_bookmark_mutated(*illust_id, true, cx);
+                    });
                 }
                 self.editor.update(cx, |editor, cx| {
                     editor.load(*illust_id, cached, *add_if_unbookmarked, cx);
                 });
             }
-            NavEvent::FocusShellKeyboard => {
-                window.focus(&self.keyboard_focus, cx);
+            NavEvent::LightboxChanged {
+                restore_shell_focus,
+            } => {
+                if *restore_shell_focus {
+                    window.focus(&self.keyboard_focus, cx);
+                }
+                cx.notify();
             }
         }
     }
@@ -255,51 +250,44 @@ impl WorkspaceView {
         }
     }
 
-    #[must_use]
-    pub fn is_illust_bookmarked(
-        &self,
-        illust_id: i64,
-        api_hint: bool,
-        cx: &Context<Self>,
-    ) -> bool {
-        self.editor
-            .read(cx)
-            .is_illust_bookmarked(illust_id, api_hint)
-    }
-
     fn find_cached_illust(&self, illust_id: i64, cx: &Context<Self>) -> Option<PixivIllust> {
-        if let Some(detail) = &self.detail.illust
-            && detail.id == illust_id
-        {
-            return Some(detail.clone());
-        }
-        if let Some(found) = self
-            .detail
-            .related
-            .items
-            .iter()
-            .find(|i| i.id == illust_id)
-            .cloned()
-        {
-            return Some(found);
-        }
-        self.feeds
+        self.detail
             .read(cx)
             .find_cached_illust(illust_id)
+            .or_else(|| self.feeds.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.search.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.artist.read(cx).find_cached_illust(illust_id))
     }
 
-    fn set_remote_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) {
-        if let Some(detail) = &mut self.detail.illust
-            && detail.id == illust_id
-        {
-            detail.is_bookmarked = bookmarked;
+    fn capture_detail_context_for_active_page(
+        &self,
+        illust_id: i64,
+        cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        match self.nav.page {
+            Page::Bookmarks => self.bookmarks.read(cx).capture_context(illust_id, cx),
+            Page::Home => Some(self.feeds.read(cx).context_list(FeedKind::Home)),
+            Page::Rankings => Some(self.feeds.read(cx).context_list(FeedKind::Rankings)),
+            Page::Feed => Some(self.feeds.read(cx).context_list(FeedKind::Feed)),
+            Page::Search => self.search.read(cx).context_list_for(illust_id),
+            Page::Artist(_) => self.artist.read(cx).context_list_for(illust_id),
+            Page::IllustDetail(_) => self.detail.read(cx).related_context_for(illust_id),
         }
-        self.detail.related.set_bookmarked_flag(illust_id, bookmarked);
     }
 
-    /// Opens an illustration in the right-hand favorites editor and hydrates its bookmark tags.
+    pub(in crate::ui) fn open_illust_from_active_list(
+        &mut self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let next_context = match self.capture_detail_context_for_active_page(illust_id, cx) {
+            Some(list) if list.iter().any(|item| item.id == illust_id) => Some(list),
+            _ if self.detail.read(cx).contains_in_context(illust_id) => None,
+            _ => Some(Arc::from([])),
+        };
+        self.navigate_to_with_detail_context(Page::IllustDetail(illust_id), next_context, cx);
+    }
+
     pub(in crate::ui) fn open_bookmark_editor_by_id(
         &self,
         illust_id: i64,
@@ -310,8 +298,6 @@ impl WorkspaceView {
             .update(cx, |editor, cx| editor.load(illust_id, cached, false, cx));
     }
 
-    /// Handles clicking the heart button on a card: if unbookmarked, adds the bookmark first
-    /// and opens it in the right sidebar; if already bookmarked, opens it directly in the editor.
     pub(in crate::ui) fn on_card_favorite_clicked(&self, illust_id: i64, cx: &mut Context<Self>) {
         let cached = self.find_cached_illust(illust_id, cx);
         let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
@@ -375,11 +361,14 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone())
         };
         let generation = self.autocomplete.request.begin();
-        let client = self.client(cx);
 
         self.autocomplete.request.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOCOMPLETE_DEBOUNCE).await;
@@ -392,7 +381,8 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
                 if !this.autocomplete.request.is_current(generation) {
                     return;
@@ -423,31 +413,9 @@ impl WorkspaceView {
             .update(cx, |services, cx| services.sign_out(window, cx));
     }
 
-    pub(in crate::ui) fn session(&self, cx: &Context<Self>) -> Option<AuthSession> {
-        self.services.read(cx).session_cloned()
-    }
-
-    pub(in crate::ui) fn client(&self, cx: &Context<Self>) -> PixivClient {
-        self.services.read(cx).client.clone()
-    }
-
-    pub(in crate::ui) fn persist_refreshed_session(
-        &self,
-        fresh: AuthSession,
-        cx: &mut Context<Self>,
-    ) {
-        self.services
-            .update(cx, |services, cx| services.persist_refreshed_session(fresh, cx));
-    }
-
-    pub(in crate::ui) fn request_reconnect(&self, reason: String, cx: &mut Context<Self>) {
-        self.services
-            .update(cx, |services, cx| services.request_reconnect(reason, cx));
-    }
-
-    fn current_snapshot(&self) -> NavigationSnapshot {
+    fn current_snapshot(&self, cx: &Context<Self>) -> NavigationSnapshot {
         let detail_context = if matches!(self.nav.page, Page::IllustDetail(_)) {
-            self.detail.context_list.clone()
+            self.detail.read(cx).context_list()
         } else {
             Arc::from([])
         };
@@ -471,10 +439,10 @@ impl WorkspaceView {
         if self.nav.page == page {
             return;
         }
-        let snapshot = self.current_snapshot();
+        let snapshot = self.current_snapshot(cx);
         self.nav.history.push(snapshot);
         if let Some(list) = detail_context {
-            self.detail.context_list = list;
+            self.detail.update(cx, |detail, _| detail.set_context_list(list));
         }
         self.nav.page = page;
         self.on_page_entered(cx);
@@ -487,7 +455,8 @@ impl WorkspaceView {
 
     pub(super) fn on_page_entered(&mut self, cx: &mut Context<Self>) {
         self.dismiss_autocomplete(cx);
-        self.close_detail_lightbox(cx);
+        self.detail
+            .update(cx, |detail, cx| detail.close_lightbox(false, cx));
         self.keyboard.clear_content_cursor();
         self.sync_child_focus(cx);
         match self.nav.page {
@@ -512,7 +481,9 @@ impl WorkspaceView {
                     });
                 }
             }
-            Page::IllustDetail(illust_id) => self.load_illust_detail(illust_id, cx),
+            Page::IllustDetail(illust_id) => self
+                .detail
+                .update(cx, |detail, cx| detail.load_illust(illust_id, cx)),
             Page::Artist(artist_id) => self
                 .artist
                 .update(cx, |artist, cx| artist.load_artist(artist_id, cx)),
@@ -528,7 +499,7 @@ impl WorkspaceView {
     ) {
         let trimmed = query.trim().to_owned();
         if self.nav.page != Page::Search || self.nav.global_query != trimmed {
-            let snapshot = self.current_snapshot();
+            let snapshot = self.current_snapshot(cx);
             self.nav.history.push(snapshot);
         }
         self.nav.global_query.clone_from(&trimmed);
@@ -544,7 +515,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn history_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.current_snapshot();
+        let current = self.current_snapshot(cx);
         let target = if back {
             self.nav.history.step_back(current)
         } else {
@@ -555,7 +526,9 @@ impl WorkspaceView {
         };
         self.nav.page = target.page;
         self.nav.global_query.clone_from(&target.global_query);
-        self.detail.context_list = target.detail_context;
+        let context_list = target.detail_context;
+        self.detail
+            .update(cx, |detail, _| detail.set_context_list(context_list));
         self.global_search_input.update(cx, |input, cx| {
             input.set_value(target.global_query, window, cx);
         });
@@ -580,9 +553,5 @@ impl WorkspaceView {
             }
             _ => {}
         }
-    }
-
-    pub(super) fn central_available_width(window: &Window) -> f32 {
-        central_available_width(window)
     }
 }

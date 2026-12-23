@@ -222,16 +222,6 @@ impl BookmarkEditorView {
         cx.emit(BookmarkEditorEvent::StepTagCursorFromInput { down });
     }
 
-    /// Returns the effective bookmarked state for `illust_id`, checking the active editor
-    /// first so immediate favorites/removals reflect right away.
-    #[must_use]
-    pub fn is_illust_bookmarked(&self, illust_id: i64, api_hint: bool) -> bool {
-        if self.state.illust.as_ref().map(|i| i.id) == Some(illust_id) {
-            return self.state.is_bookmarked;
-        }
-        api_hint
-    }
-
     #[must_use]
     pub const fn current_illust(&self) -> Option<&PixivIllust> {
         self.state.illust.as_ref()

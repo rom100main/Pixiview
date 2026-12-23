@@ -26,7 +26,6 @@ pub enum AppEvent {
 }
 
 /// Child-to-shell navigation and sidebar requests emitted by page/panel entities.
-#[allow(dead_code)] // Consumed progressively by child page entities in Milestones 3–6.
 #[derive(Clone, Debug)]
 pub enum NavEvent {
     /// Navigate the central workspace pane to `page`, optionally replacing detail context list.
@@ -42,6 +41,6 @@ pub enum NavEvent {
         cached: Option<Box<PixivIllust>>,
         add_if_unbookmarked: bool,
     },
-    /// Return keyboard focus to the workspace shell focus handle.
-    FocusShellKeyboard,
+    /// Lightbox opened or closed; shell should refresh root overlay and key context.
+    LightboxChanged { restore_shell_focus: bool },
 }

@@ -2,8 +2,8 @@
 mod state;
 
 use gpui_kit::{
-    App, Context, Div, Focusable, InteractiveElement, KeyBinding, KeyDownEvent, ListOffset,
-    ScrollStrategy, Stateful, Window, px,
+    App, Context, Div, Focusable, InteractiveElement, KeyBinding, KeyDownEvent, ScrollStrategy,
+    Stateful, Window,
 };
 
 use self::state::step_matching_index;
@@ -14,13 +14,12 @@ use crate::ui::components::remote_feed::FeedKind;
 use crate::ui::favorites_panel::{BookmarkEditorView, EditorTagRow};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
-use crate::ui::pages::illust_detail::DetailRightPaneMode;
+use crate::ui::pages::illust_detail::IllustDetailView;
 use crate::ui::pages::search::SearchTab;
 use crate::ui::projection::GRID_COLUMNS;
 
 const DETAIL_SCROLL_STEP_PX: f32 = 180.0;
 const PAGE_JUMP_ROWS: usize = 4;
-const DETAIL_RELATED_COLUMNS: usize = 2;
 
 #[allow(clippy::derive_partial_eq_without_eq)]
 mod action_defs {
@@ -173,7 +172,7 @@ impl WorkspaceView {
     pub(super) fn workspace_key_context(&self, cx: &Context<Self>) -> &'static str {
         let auth = &self.services.read(cx).auth;
         let has_local = self.bookmarks.read(cx).total_count() > 0;
-        if self.detail.lightbox.is_open() {
+        if self.detail.read(cx).is_lightbox_open() {
             "Pixiview Lightbox"
         } else if auth.login.is_none() && (auth.session.is_some() || has_local) {
             "Pixiview NavReady"
@@ -206,6 +205,9 @@ impl WorkspaceView {
         let artist_focused = matches!(self.nav.page, Page::Artist(_))
             .then_some(content_focused)
             .flatten();
+        let detail_focused = matches!(self.nav.page, Page::IllustDetail(_))
+            .then_some(content_focused)
+            .flatten();
         self.bookmarks
             .update(cx, |bm, cx| bm.set_focused_index(bookmarks_focused, cx));
         self.feeds
@@ -214,6 +216,8 @@ impl WorkspaceView {
             .update(cx, |search, cx| search.set_focused_index(search_focused, cx));
         self.artist
             .update(cx, |artist, cx| artist.set_focused_index(artist_focused, cx));
+        self.detail
+            .update(cx, |detail, cx| detail.set_focused_index(detail_focused, cx));
     }
 
     pub(in crate::ui) fn on_workspace_key_down(
@@ -222,7 +226,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.detail.lightbox.is_open() || self.keyboard.region() != KeyboardRegion::Favorites {
+        if self.detail.read(cx).is_lightbox_open()
+            || self.keyboard.region() != KeyboardRegion::Favorites
+        {
             return;
         }
         let mods = event.keystroke.modifiers;
@@ -332,13 +338,7 @@ impl WorkspaceView {
             },
             Page::Search => self.search.read(cx).content_layout(),
             Page::Artist(_) => self.artist.read(cx).content_layout(),
-            Page::IllustDetail(_) => match self.detail.right_mode {
-                DetailRightPaneMode::Metadata => ContentLayout::Grid {
-                    count: self.detail.related.items.len(),
-                    columns: DETAIL_RELATED_COLUMNS,
-                },
-                DetailRightPaneMode::Comments => ContentLayout::Detail,
-            },
+            Page::IllustDetail(_) => self.detail.read(cx).content_layout(),
         };
         RegionLayout {
             sidebar_count,
@@ -405,12 +405,12 @@ impl WorkspaceView {
         }))
         .on_action(cx.listener(|this, _: &LikeIllust, _, cx| {
             if matches!(this.nav.page, Page::IllustDetail(_)) {
-                this.like_current_illust(cx);
+                this.detail.update(cx, IllustDetailView::like_current);
             }
         }))
         .on_action(cx.listener(|this, _: &SaveIllust, _, cx| {
             if matches!(this.nav.page, Page::IllustDetail(_)) {
-                this.save_current_illust(cx);
+                this.detail.update(cx, IllustDetailView::save_current);
             }
         }))
         .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
@@ -499,22 +499,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn scroll_detail_images_by(&self, delta_px: f32) {
-        let current = self.detail.images_scroll.logical_scroll_top();
-        let current_px: f32 = current.offset_in_item.into();
-        if delta_px < 0.0 && current_px <= 0.0 {
-            if let Some(prev_item) = current.item_ix.checked_sub(1) {
-                self.detail.images_scroll.scroll_to_reveal_item(prev_item);
-            }
-            return;
-        }
-        let next_offset = px((current_px + delta_px).max(0.0));
-        self.detail.images_scroll.scroll_to(ListOffset {
-            item_ix: current.item_ix,
-            offset_in_item: next_offset,
-        });
-    }
-
     fn handle_scroll_illust(&self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.nav.page, Page::IllustDetail(_)) {
             return;
@@ -524,7 +508,7 @@ impl WorkspaceView {
         } else {
             -DETAIL_SCROLL_STEP_PX
         };
-        self.scroll_detail_images_by(delta);
+        self.detail.read(cx).scroll_images_by(delta);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -632,15 +616,7 @@ impl WorkspaceView {
                 Page::Feed => self.feeds.read(cx).reveal_index(FeedKind::Feed, index),
                 Page::Search => self.search.read(cx).reveal_index(index),
                 Page::Artist(_) => self.artist.read(cx).reveal_index(index),
-                Page::IllustDetail(_) => {
-                    if self.detail.right_mode == DetailRightPaneMode::Metadata {
-                        let row = index / DETAIL_RELATED_COLUMNS;
-                        self.detail
-                            .related
-                            .scroll
-                            .scroll_to_reveal_item(row.saturating_add(1));
-                    }
-                }
+                Page::IllustDetail(_) => self.detail.read(cx).reveal_related_index(index),
             },
         }
     }
@@ -666,10 +642,7 @@ impl WorkspaceView {
                 .map(|i| i.id),
             Page::Search => self.search.read(cx).illust_at(index).map(|i| i.id),
             Page::Artist(_) => self.artist.read(cx).illust_at(index).map(|i| i.id),
-            Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
-                self.detail.related.items.get(index).map(|i| i.id)
-            }
-            Page::IllustDetail(_) => None,
+            Page::IllustDetail(_) => self.detail.read(cx).related_at(index).map(|i| i.id),
         }
     }
 
@@ -693,10 +666,8 @@ impl WorkspaceView {
                 .cloned(),
             Page::Search => self.search.read(cx).illust_at(index).cloned(),
             Page::Artist(_) => self.artist.read(cx).illust_at(index).cloned(),
-            Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
-                self.detail.related.items.get(index).cloned()
-            }
-            _ => None,
+            Page::IllustDetail(_) => self.detail.read(cx).related_at(index).cloned(),
+            Page::Bookmarks => None,
         }
     }
 
@@ -735,7 +706,8 @@ impl WorkspaceView {
                     {
                         self.open_illust_from_active_list(related_id, cx);
                     } else {
-                        self.open_detail_lightbox(0, window, cx);
+                        self.detail
+                            .update(cx, |detail, cx| detail.open_lightbox(0, window, cx));
                     }
                     return;
                 }
@@ -795,7 +767,7 @@ impl WorkspaceView {
                     {
                         Some(related.user.id)
                     } else {
-                        self.detail.illust.as_ref().map(|i| i.user.id)
+                        self.detail.read(cx).current_illust().map(|i| i.user.id)
                     }
                 }
                 Page::Bookmarks => self
@@ -897,7 +869,10 @@ impl WorkspaceView {
             {
                 Some(related.user)
             } else {
-                self.detail.illust.as_ref().map(|i| i.user.clone())
+                self.detail
+                    .read(cx)
+                    .current_illust()
+                    .map(|i| i.user.clone())
             }
         } else if self.keyboard.is_visible() {
             match self.nav.page {
@@ -962,13 +937,8 @@ impl WorkspaceView {
     fn change_tab_from_keyboard(&mut self, forward: bool, cx: &mut Context<Self>) {
         match self.nav.page {
             Page::IllustDetail(_) => {
-                let neighbor = if forward {
-                    self.detail.neighbors.next.as_ref()
-                } else {
-                    self.detail.neighbors.previous.as_ref()
-                };
-                if let Some(target) = neighbor.map(|item| item.id) {
-                    self.open_neighbor_illust(target, cx);
+                if let Some(target) = self.detail.read(cx).neighbor_id(forward) {
+                    self.navigate_to(Page::IllustDetail(target), cx);
                 }
             }
             Page::Rankings => {

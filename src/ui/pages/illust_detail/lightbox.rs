@@ -11,12 +11,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, black,
-    div, img, point, px,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, black, div, img, point, px,
 };
 
-use crate::ui::WorkspaceView;
+use super::IllustDetailView;
+use crate::ui::events::NavEvent;
 
 pub const LIGHTBOX_ZOOM_MIN_PCT: u16 = 50;
 pub const LIGHTBOX_ZOOM_MAX_PCT: u16 = 400;
@@ -236,56 +237,68 @@ impl LightboxState {
     }
 }
 
-impl WorkspaceView {
-    pub(in crate::ui) fn open_detail_lightbox(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let total = self.detail.page_urls.len();
+impl IllustDetailView {
+    pub fn open_lightbox(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.state.page_urls.len();
         if total == 0 {
             return;
         }
-        self.detail.lightbox.open(index, total);
+        self.state.lightbox.open(index, total);
         window.focus(&self.lightbox_focus, cx);
+        cx.emit(NavEvent::LightboxChanged {
+            restore_shell_focus: false,
+        });
         cx.notify();
     }
 
-    pub(in crate::ui) fn close_detail_lightbox(&mut self, cx: &mut Context<Self>) {
-        if self.detail.lightbox.is_open() {
-            self.detail.lightbox.close();
+    pub fn close_lightbox(&mut self, restore_shell_focus: bool, cx: &mut Context<Self>) {
+        if self.state.lightbox.is_open() {
+            self.state.lightbox.close();
+            cx.emit(NavEvent::LightboxChanged {
+                restore_shell_focus,
+            });
             cx.notify();
         }
     }
 
-    fn apply_lightbox_action(
+    pub(super) fn apply_lightbox_action(
         &mut self,
         action: LightboxAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let total = self.detail.page_urls.len();
+        let total = self.state.page_urls.len();
         let changed = match action {
             LightboxAction::Close => {
-                self.close_detail_lightbox(cx);
-                window.focus(&self.keyboard_focus, cx);
+                self.close_lightbox(true, cx);
                 return;
             }
-            LightboxAction::PrevPage => self.detail.lightbox.step_page(-1, total),
-            LightboxAction::NextPage => self.detail.lightbox.step_page(1, total),
-            LightboxAction::PanUp => self.detail.lightbox.pan(0.0, LIGHTBOX_PAN_STEP_PX),
-            LightboxAction::PanDown => self.detail.lightbox.pan(0.0, -LIGHTBOX_PAN_STEP_PX),
-            LightboxAction::PanLeft => self.detail.lightbox.pan(LIGHTBOX_PAN_STEP_PX, 0.0),
-            LightboxAction::PanRight => self.detail.lightbox.pan(-LIGHTBOX_PAN_STEP_PX, 0.0),
-            LightboxAction::ZoomIn => self.detail.lightbox.zoom_in(),
-            LightboxAction::ZoomOut => self.detail.lightbox.zoom_out(),
-            LightboxAction::ResetZoom => self.detail.lightbox.reset_zoom(),
+            LightboxAction::PrevPage => self.state.lightbox.step_page(-1, total),
+            LightboxAction::NextPage => self.state.lightbox.step_page(1, total),
+            LightboxAction::PanUp => self.state.lightbox.pan(0.0, LIGHTBOX_PAN_STEP_PX),
+            LightboxAction::PanDown => self.state.lightbox.pan(0.0, -LIGHTBOX_PAN_STEP_PX),
+            LightboxAction::PanLeft => self.state.lightbox.pan(LIGHTBOX_PAN_STEP_PX, 0.0),
+            LightboxAction::PanRight => self.state.lightbox.pan(-LIGHTBOX_PAN_STEP_PX, 0.0),
+            LightboxAction::ZoomIn => self.state.lightbox.zoom_in(),
+            LightboxAction::ZoomOut => self.state.lightbox.zoom_out(),
+            LightboxAction::ResetZoom => self.state.lightbox.reset_zoom(),
         };
         window.focus(&self.lightbox_focus, cx);
         if changed {
             cx.notify();
         }
+    }
+}
+
+/// Root-mounted fullscreen lightbox overlay backed by [`IllustDetailView`].
+pub struct LightboxOverlayView {
+    detail: Entity<IllustDetailView>,
+}
+
+impl LightboxOverlayView {
+    #[must_use]
+    pub const fn new(detail: Entity<IllustDetailView>) -> Self {
+        Self { detail }
     }
 
     fn on_lightbox_key_down(
@@ -295,7 +308,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let accel = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
-        let is_zoomed = self.detail.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
+        let is_zoomed = self.detail.read(cx).state.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
         if let Some(action) = classify_lightbox_key(
             event.keystroke.key.as_str(),
             event.keystroke.key_char.as_deref(),
@@ -303,17 +316,18 @@ impl WorkspaceView {
             is_zoomed,
         ) {
             cx.stop_propagation();
-            self.apply_lightbox_action(action, window, cx);
+            self.detail.update(cx, |detail, cx| {
+                detail.apply_lightbox_action(action, window, cx);
+            });
         }
     }
 
     fn render_lightbox_toolbar(
-        &self,
         index: usize,
         total: usize,
+        zoom_pct: u16,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let zoom_pct = self.detail.lightbox.zoom_pct;
         let radius = cx.theme().radius;
 
         let controls = h_flex()
@@ -339,7 +353,9 @@ impl WorkspaceView {
                     .accessibility_label("Zoom out")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.apply_lightbox_action(LightboxAction::ZoomOut, window, cx);
+                        this.detail.update(cx, |detail, cx| {
+                            detail.apply_lightbox_action(LightboxAction::ZoomOut, window, cx);
+                        });
                     })),
             )
             .child(
@@ -350,7 +366,9 @@ impl WorkspaceView {
                     .tooltip("Reset zoom (Cmd/Ctrl 0)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.apply_lightbox_action(LightboxAction::ResetZoom, window, cx);
+                        this.detail.update(cx, |detail, cx| {
+                            detail.apply_lightbox_action(LightboxAction::ResetZoom, window, cx);
+                        });
                     })),
             )
             .child(
@@ -363,7 +381,9 @@ impl WorkspaceView {
                     .accessibility_label("Zoom in")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.apply_lightbox_action(LightboxAction::ZoomIn, window, cx);
+                        this.detail.update(cx, |detail, cx| {
+                            detail.apply_lightbox_action(LightboxAction::ZoomIn, window, cx);
+                        });
                     })),
             )
             .child(
@@ -373,10 +393,11 @@ impl WorkspaceView {
                     .icon(IconName::Close)
                     .tooltip("Close (Esc)")
                     .accessibility_label("Close fullscreen")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.close_detail_lightbox(cx);
-                        window.focus(&this.keyboard_focus, cx);
+                        this.detail.update(cx, |detail, cx| {
+                            detail.close_lightbox(true, cx);
+                        });
                     })),
             );
 
@@ -446,25 +467,38 @@ impl WorkspaceView {
                     .accessibility_label(tooltip)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.apply_lightbox_action(action, window, cx);
+                        this.detail.update(cx, |detail, cx| {
+                            detail.apply_lightbox_action(action, window, cx);
+                        });
                     })),
             )
             .into_any_element()
     }
 
     fn render_lightbox_canvas(&self, index: usize, url: String, cx: &Context<Self>) -> AnyElement {
-        let natural_size = if index == 0 {
-            self.detail.illust.as_ref().and_then(|illust| {
-                let w = u16::try_from(illust.width).ok().map(f32::from)?;
-                let h = u16::try_from(illust.height).ok().map(f32::from)?;
-                Some((w, h))
-            })
-        } else {
-            None
+        let (box_w, box_h, content_w, content_h, is_zoomed, scroll) = {
+            let detail = self.detail.read(cx);
+            let natural_size = if index == 0 {
+                detail.state.illust.as_ref().and_then(|illust| {
+                    let w = u16::try_from(illust.width).ok().map(f32::from)?;
+                    let h = u16::try_from(illust.height).ok().map(f32::from)?;
+                    Some((w, h))
+                })
+            } else {
+                None
+            };
+            let (box_w, box_h) = detail.state.lightbox.image_box_size(natural_size);
+            let (content_w, content_h) = detail.state.lightbox.scroll_content_size(box_w, box_h);
+            let is_zoomed = detail.state.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
+            (
+                box_w,
+                box_h,
+                content_w,
+                content_h,
+                is_zoomed,
+                detail.state.lightbox.scroll.clone(),
+            )
         };
-        let (box_w, box_h) = self.detail.lightbox.image_box_size(natural_size);
-        let (content_w, content_h) = self.detail.lightbox.scroll_content_size(box_w, box_h);
-        let is_zoomed = self.detail.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
         let radius = cx.theme().radius;
         let spinner_color = cx.theme().primary;
 
@@ -473,7 +507,8 @@ impl WorkspaceView {
             .flex_shrink_0()
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                window.focus(&this.lightbox_focus, cx);
+                let focus = this.detail.read(cx).lightbox_focus.clone();
+                window.focus(&focus, cx);
             }))
             .child(
                 img(SharedString::from(url))
@@ -502,7 +537,7 @@ impl WorkspaceView {
                         .size_full()
                         .flex()
                         .overflow_scroll()
-                        .track_scroll(&self.detail.lightbox.scroll)
+                        .track_scroll(&scroll)
                         .child(
                             div()
                                 .id("lightbox-scroll-content")
@@ -512,15 +547,16 @@ impl WorkspaceView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_detail_lightbox(cx);
-                                    window.focus(&this.keyboard_focus, cx);
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.detail.update(cx, |detail, cx| {
+                                        detail.close_lightbox(true, cx);
+                                    });
                                 }))
                                 .child(image_el),
                         ),
                 )
-                .child(Scrollbar::vertical(&self.detail.lightbox.scroll))
-                .child(Scrollbar::horizontal(&self.detail.lightbox.scroll))
+                .child(Scrollbar::vertical(&scroll))
+                .child(Scrollbar::horizontal(&scroll))
                 .into_any_element()
         } else {
             div()
@@ -529,19 +565,43 @@ impl WorkspaceView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_detail_lightbox(cx);
-                    window.focus(&this.keyboard_focus, cx);
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.detail.update(cx, |detail, cx| {
+                        detail.close_lightbox(true, cx);
+                    });
                 }))
                 .child(image_el)
                 .into_any_element()
         }
     }
+}
 
-    pub(in crate::ui) fn render_illust_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let index = self.detail.lightbox.page_index?;
-        let url = self.detail.page_urls.get(index)?.clone();
-        let total = self.detail.page_urls.len();
+impl Render for LightboxOverlayView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        self.detail.update(cx, |detail, _| {
+            detail
+                .state
+                .lightbox
+                .sync_viewport(f32::from(viewport.width), f32::from(viewport.height));
+        });
+
+        let (index, url, total, zoom_pct, focus) = {
+            let detail = self.detail.read(cx);
+            let Some(index) = detail.state.lightbox.page_index else {
+                return div().into_any_element();
+            };
+            let Some(url) = detail.state.page_urls.get(index).cloned() else {
+                return div().into_any_element();
+            };
+            (
+                index,
+                url,
+                detail.state.page_urls.len(),
+                detail.state.lightbox.zoom_pct,
+                detail.lightbox_focus.clone(),
+            )
+        };
 
         let mut overlay = div()
             .id("illust-lightbox-overlay")
@@ -550,7 +610,7 @@ impl WorkspaceView {
             .size_full()
             .occlude()
             .bg(black().opacity(0.92))
-            .track_focus(&self.lightbox_focus)
+            .track_focus(&focus)
             .on_key_down(cx.listener(Self::on_lightbox_key_down))
             .child(self.render_lightbox_canvas(index, url, cx));
 
@@ -564,11 +624,9 @@ impl WorkspaceView {
                 ));
         }
 
-        Some(
-            overlay
-                .child(self.render_lightbox_toolbar(index, total, cx))
-                .into_any_element(),
-        )
+        overlay
+            .child(Self::render_lightbox_toolbar(index, total, zoom_pct, cx))
+            .into_any_element()
     }
 }
 

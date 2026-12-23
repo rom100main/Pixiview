@@ -15,17 +15,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, black, div, img, list, px, rems,
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, black, div, img, list,
+    px, rems,
 };
 
-use super::{ContextIllustItem, DetailRightPaneMode, LikeStatus, SaveStatus};
+use super::{ContextIllustItem, DetailRightPaneMode, IllustDetailView, LikeStatus, SaveStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
-use crate::ui::WorkspaceView;
+use crate::ui::central_available_width;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
-use crate::ui::keyboard::KeyboardRegion;
+use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
 
 pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
@@ -36,10 +37,13 @@ pub(super) fn format_short_date(raw: &str) -> &str {
     raw.get(..10).unwrap_or(raw)
 }
 
-impl WorkspaceView {
+impl IllustDetailView {
+    fn emit_open_tag(_this: &mut Self, tag: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(NavEvent::OpenSearchTag(tag.to_owned()));
+    }
     fn render_detail_image_viewer(&self, cx: &Context<Self>) -> AnyElement {
-        let total = self.detail.page_urls.len();
-        if self.detail.detail_req.is_loading() && total == 0 {
+        let total = self.state.page_urls.len();
+        if self.state.detail_req.is_loading() && total == 0 {
             return v_flex()
                 .flex_1()
                 .min_w_0()
@@ -57,7 +61,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        let scroll = self.detail.images_scroll.clone();
+        let scroll = self.state.images_scroll.clone();
         div()
             .relative()
             .flex_1()
@@ -69,12 +73,12 @@ impl WorkspaceView {
                 list(
                     scroll.clone(),
                     cx.processor(move |this, index: usize, _, cx| {
-                        let Some(url) = this.detail.page_urls.get(index) else {
+                        let Some(url) = this.state.page_urls.get(index) else {
                             return div().into_any_element();
                         };
                         let page_num = index.saturating_add(1);
-                        let page_total = this.detail.page_urls.len();
-                        let viewer_w = this.detail.last_viewer_width;
+                        let page_total = this.state.page_urls.len();
+                        let viewer_w = this.state.last_viewer_width;
                         let radius = cx.theme().radius;
                         let spinner_color = cx.theme().primary;
                         let loading_bg = cx.theme().muted;
@@ -93,7 +97,7 @@ impl WorkspaceView {
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_detail_lightbox(index, window, cx);
+                                        this.open_lightbox(index, window, cx);
                                     }))
                                     .child(
                                         // Use explicit absolute pixel width with Auto height so GPUI
@@ -142,8 +146,8 @@ impl WorkspaceView {
     }
 
     fn render_detail_save_button(&self, cx: &Context<Self>) -> Button {
-        let page_count = self.detail.page_urls.len();
-        let (icon, label, tooltip, disabled) = match self.detail.save_status {
+        let page_count = self.state.page_urls.len();
+        let (icon, label, tooltip, disabled) = match self.state.save_status {
             SaveStatus::Idle => (
                 IconName::Download,
                 "Save".to_owned(),
@@ -180,7 +184,7 @@ impl WorkspaceView {
             .tooltip(tooltip)
             .accessibility_label("Save image to Downloads")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.save_current_illust(cx);
+                this.save_current(cx);
             }))
     }
 
@@ -191,9 +195,9 @@ impl WorkspaceView {
             .read(cx)
             .session()
             .is_some_and(|s| s.php_session_id.is_some());
-        let is_liked = self.detail.liked_ids.contains(&illust_id);
-        let like_busy = self.detail.like_status == LikeStatus::Sending;
-        let is_bookmarked = self.is_illust_bookmarked(illust_id, illust.is_bookmarked, cx);
+        let is_liked = self.state.liked_ids.contains(&illust_id);
+        let like_busy = self.state.like_status == LikeStatus::Sending;
+        let is_bookmarked = illust.is_bookmarked;
 
         let like_label = if is_liked {
             "Liked"
@@ -220,7 +224,7 @@ impl WorkspaceView {
                 "Sign in with web session to Like"
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.like_current_illust(cx);
+                this.like_current(cx);
             }));
 
         let fav_btn = Button::new("detail-fav-btn")
@@ -232,7 +236,7 @@ impl WorkspaceView {
                 "Favorite"
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.on_card_favorite_clicked(illust_id, cx);
+                this.emit_favorite_click(illust_id, cx);
             }));
         let fav_btn = if is_bookmarked {
             fav_btn.primary()
@@ -263,7 +267,7 @@ impl WorkspaceView {
                 SharedString::from(format!("detail-tag-{ix}")),
                 &tag.name,
                 tag.translated_name.as_deref(),
-                Self::open_search_tag,
+                Self::emit_open_tag,
                 cx,
             ));
         }
@@ -325,7 +329,10 @@ impl WorkspaceView {
     fn render_detail_artist_row(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let user = &illust.user;
         let artist_id = user.id;
-        let is_followed = self.is_artist_followed(artist_id, user.is_followed, cx);
+        let is_followed = self
+            .services
+            .read(cx)
+            .is_artist_followed(artist_id, user.is_followed);
         let follow_name = user.name.clone();
         let follow_account = user.account.clone();
         let follow_avatar = user.profile_image_urls.medium.clone();
@@ -339,15 +346,17 @@ impl WorkspaceView {
             })
             .label(if is_followed { "Following" } else { "Follow" })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_follow_artist(
-                    artist_id,
-                    follow_name.clone(),
-                    follow_account.clone(),
-                    follow_avatar.clone(),
-                    !is_followed,
-                    BookmarkRestrict::Public,
-                    cx,
-                );
+                this.services.update(cx, |services, cx| {
+                    services.toggle_follow_artist(
+                        artist_id,
+                        follow_name.clone(),
+                        follow_account.clone(),
+                        follow_avatar.clone(),
+                        !is_followed,
+                        BookmarkRestrict::Public,
+                        cx,
+                    );
+                });
             }));
         let follow_btn = if is_followed {
             follow_btn.outline()
@@ -371,8 +380,11 @@ impl WorkspaceView {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_to(Page::Artist(artist_id), cx);
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(NavEvent::OpenPage {
+                            page: Page::Artist(artist_id),
+                            detail_context: None,
+                        });
                     }))
                     .child(
                         Avatar::new()
@@ -444,17 +456,18 @@ impl WorkspaceView {
         if is_current {
             tile = tile.child(div().absolute().inset_0().bg(black().opacity(0.5)));
         } else {
-            tile = tile
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_neighbor_illust(target_id, cx);
-                }));
+            tile = tile.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(NavEvent::OpenPage {
+                    page: Page::IllustDetail(target_id),
+                    detail_context: None,
+                });
+            }));
         }
         tile.into_any_element()
     }
 
     fn render_neighbors_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let n = &self.detail.neighbors;
+        let n = &self.state.neighbors;
         if n.previous.is_none() && n.next.is_none() {
             return None;
         }
@@ -503,7 +516,7 @@ impl WorkspaceView {
                     .child("Recommended"),
             );
 
-        if self.detail.related.is_loading() && self.detail.related.items.is_empty() {
+        if self.state.related.is_loading() && self.state.related.items.is_empty() {
             section = section.child(
                 h_flex()
                     .w_full()
@@ -511,7 +524,7 @@ impl WorkspaceView {
                     .justify_center()
                     .child(Spinner::new().small().color(cx.theme().primary)),
             );
-        } else if self.detail.related.items.is_empty() {
+        } else if self.state.related.items.is_empty() {
             section = section.child(
                 div()
                     .text_xs()
@@ -524,7 +537,7 @@ impl WorkspaceView {
     }
 
     fn render_detail_metadata_header(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(illust) = self.detail.illust.as_ref() else {
+        let Some(illust) = self.state.illust.as_ref() else {
             return div().into_any_element();
         };
         let caption = clean_pixiv_html(&illust.caption);
@@ -535,7 +548,7 @@ impl WorkspaceView {
             .pb_2()
             .gap_3()
             .child(self.render_detail_action_bar(illust, cx))
-            .when_some(self.detail.detail_req.error.as_ref(), |c, err| {
+            .when_some(self.state.detail_req.error.as_ref(), |c, err| {
                 c.child(Alert::error("detail-action-error", err.clone()))
             })
             .child(
@@ -584,16 +597,16 @@ impl WorkspaceView {
     }
 
     fn render_related_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.detail.related.items.len();
+        let total = self.state.related.items.len();
         let total_rows = total.div_ceil(2);
 
         if row_index.saturating_add(2) >= total_rows
-            && self.detail.related.has_next_page()
-            && !self.detail.related.is_busy()
+            && self.state.related.has_next_page()
+            && !self.state.related.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.load_more_detail_related(cx);
+                    this.load_more_related(cx);
                 });
             })
             .detach();
@@ -603,13 +616,13 @@ impl WorkspaceView {
         let end = start.saturating_add(2).min(total);
         let mut row = h_flex().w_full().px_4().gap_2().pb_2();
         let mut rendered = 0_usize;
-        if let Some(slice) = self.detail.related.items.get(start..end) {
+        if let Some(slice) = self.state.related.items.get(start..end) {
             for (offset, item) in slice.iter().enumerate() {
                 rendered = rendered.saturating_add(1);
                 let data = CardData::from_remote(item);
                 let item_ix = start.saturating_add(offset);
                 let opts = CardOptions {
-                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                    focused: self.focused_index == Some(item_ix),
                     ..CardOptions::RELATED
                 };
                 row = row.child(render_illust_card(
@@ -629,7 +642,7 @@ impl WorkspaceView {
         v_flex()
             .w_full()
             .child(row)
-            .when(is_last && self.detail.related.is_loading_more(), |c| {
+            .when(is_last && self.state.related.is_loading_more(), |c| {
                 c.child(
                     h_flex()
                         .w_full()
@@ -643,7 +656,7 @@ impl WorkspaceView {
     }
 
     fn render_detail_metadata_pane(&self, cx: &Context<Self>) -> AnyElement {
-        let scroll = self.detail.related.scroll.clone();
+        let scroll = self.state.related.scroll.clone();
         div()
             .relative()
             .w(px(DETAIL_RIGHT_PANEL_PX))
@@ -667,10 +680,15 @@ impl WorkspaceView {
             .child(Scrollbar::vertical(&scroll))
             .into_any_element()
     }
+}
 
-    pub fn render_illust_detail_page(&self, cx: &Context<Self>) -> AnyElement {
-        if let Some(error) = &self.detail.detail_req.error
-            && self.detail.illust.is_none()
+impl Render for IllustDetailView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewer_width = (central_available_width(window) - DETAIL_RIGHT_PANEL_PX).max(200.0);
+        self.state.sync_lists(viewer_width);
+
+        if let Some(error) = &self.state.detail_req.error
+            && self.state.illust.is_none()
         {
             return v_flex()
                 .flex_1()
@@ -680,9 +698,9 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        let right_pane = match self.detail.right_mode {
+        let right_pane = match self.state.right_mode {
             DetailRightPaneMode::Comments => self.render_detail_comments_pane(cx),
-            DetailRightPaneMode::Metadata => self.detail.illust.as_ref().map_or_else(
+            DetailRightPaneMode::Metadata => self.state.illust.as_ref().map_or_else(
                 || {
                     v_flex()
                         .w(px(DETAIL_RIGHT_PANEL_PX))
@@ -702,7 +720,7 @@ impl WorkspaceView {
         h_flex()
             .flex_1()
             .min_h_0()
-            .w_full()
+            .size_full()
             .child(self.render_detail_image_viewer(cx))
             .child(right_pane)
             .into_any_element()
