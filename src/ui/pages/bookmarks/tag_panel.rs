@@ -14,56 +14,63 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Axis, Context, IntoElement, ParentElement, SharedString, Styled, div, px,
-    uniform_list,
+    AnyElement, Axis, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
-use super::truncate_chip_label;
+use super::{CHIP_ROW_HEIGHT_PX, truncate_chip_label};
 use crate::db::{IndexedTagEntry, IndexedTagMeta, TagFilterState};
 use crate::ui::WorkspaceView;
 
 const MAX_TAG_CHIP_CHARS: usize = 24;
 
 impl WorkspaceView {
-    fn render_active_tag_chips(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_active_tag_chips(&self, cx: &Context<Self>) -> AnyElement {
         let include = &self.browse.filter.include_tags;
         let exclude = &self.browse.filter.exclude_tags;
-        if include.is_empty() && exclude.is_empty() {
-            return None;
-        }
 
-        let mut bar = h_flex().w_full().flex_wrap().items_center().gap_1p5();
+        let mut bar = h_flex()
+            .id("active-tag-chips-bar")
+            .w_full()
+            .h(px(CHIP_ROW_HEIGHT_PX))
+            .items_center()
+            .gap_1p5()
+            .overflow_x_scroll();
         for tag in include {
             let tag_name = tag.clone();
             let short = truncate_chip_label(tag, MAX_TAG_CHIP_CHARS);
             bar = bar.child(
-                Button::new(SharedString::from(format!("active-inc-{tag}")))
-                    .primary()
-                    .xsmall()
-                    .label(format!("+ {short}"))
-                    .tooltip(format!("Remove included tag {tag}"))
-                    .icon(IconName::Close)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_include_tag(&tag_name, cx);
-                    })),
+                div().flex_shrink_0().child(
+                    Button::new(SharedString::from(format!("active-inc-{tag}")))
+                        .primary()
+                        .xsmall()
+                        .label(format!("+ {short}"))
+                        .tooltip(format!("Remove included tag {tag}"))
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_include_tag(&tag_name, cx);
+                        })),
+                ),
             );
         }
         for tag in exclude {
             let tag_name = tag.clone();
             let short = truncate_chip_label(tag, MAX_TAG_CHIP_CHARS);
             bar = bar.child(
-                Button::new(SharedString::from(format!("active-exc-{tag}")))
-                    .danger()
-                    .xsmall()
-                    .label(format!("- {short}"))
-                    .tooltip(format!("Remove excluded tag {tag}"))
-                    .icon(IconName::Close)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_exclude_tag(&tag_name, cx);
-                    })),
+                div().flex_shrink_0().child(
+                    Button::new(SharedString::from(format!("active-exc-{tag}")))
+                        .danger()
+                        .xsmall()
+                        .label(format!("- {short}"))
+                        .tooltip(format!("Remove excluded tag {tag}"))
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_exclude_tag(&tag_name, cx);
+                        })),
+                ),
             );
         }
-        Some(bar.into_any_element())
+        bar.into_any_element()
     }
 
     fn render_tag_row(
@@ -222,6 +229,7 @@ impl WorkspaceView {
             .w_full()
             .min_w_0()
             .gap_2()
+            .child(self.render_active_tag_chips(cx))
             .child(
                 h_flex()
                     .w_full()
@@ -241,7 +249,6 @@ impl WorkspaceView {
                             .child(format!("{tag_count} tags")),
                     ),
             )
-            .when_some(self.render_active_tag_chips(cx), ParentElement::child)
             .child(
                 div()
                     .w_full()

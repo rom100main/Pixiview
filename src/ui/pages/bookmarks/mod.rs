@@ -24,6 +24,8 @@ use crate::ui::WorkspaceView;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 
+pub(super) const CHIP_ROW_HEIGHT_PX: f32 = 28.0;
+
 pub(super) fn truncate_chip_label(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
@@ -174,8 +176,12 @@ impl WorkspaceView {
             .when_some(banner_error, |col, status| {
                 col.child(Alert::error("workspace-status", status))
             })
-            .child(self.render_sync_status_line(cx))
-            .child(self.render_toolbar(cx))
+            .child(
+                v_flex()
+                    .w_full()
+                    .child(self.render_sync_status_line(cx))
+                    .child(self.render_toolbar(cx)),
+            )
             .child(self.render_filter_checkboxes(cx))
             .child(
                 h_flex()

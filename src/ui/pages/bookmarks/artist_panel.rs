@@ -15,11 +15,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Axis, Context, IntoElement, ParentElement, SharedString, Styled, div, px, rems,
-    uniform_list,
+    AnyElement, Axis, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px, rems, uniform_list,
 };
 
-use super::truncate_chip_label;
+use super::{CHIP_ROW_HEIGHT_PX, truncate_chip_label};
 use crate::db::{IndexedArtistEntry, IndexedArtistMeta, TagFilterState};
 use crate::ui::WorkspaceView;
 
@@ -37,45 +37,52 @@ impl WorkspaceView {
             )
     }
 
-    fn render_active_artist_chips(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_active_artist_chips(&self, cx: &Context<Self>) -> AnyElement {
         let include = &self.browse.filter.include_artists;
         let exclude = &self.browse.filter.exclude_artists;
-        if include.is_empty() && exclude.is_empty() {
-            return None;
-        }
 
-        let mut bar = h_flex().w_full().flex_wrap().items_center().gap_1p5();
+        let mut bar = h_flex()
+            .id("active-artist-chips-bar")
+            .w_full()
+            .h(px(CHIP_ROW_HEIGHT_PX))
+            .items_center()
+            .gap_1p5()
+            .overflow_x_scroll();
         for &user_id in include {
             let full_name = self.artist_chip_label(user_id);
             let short = truncate_chip_label(&full_name, MAX_ARTIST_CHIP_CHARS);
             bar = bar.child(
-                Button::new(SharedString::from(format!("active-artist-inc-{user_id}")))
-                    .primary()
-                    .xsmall()
-                    .label(format!("+ {short}"))
-                    .tooltip(format!("Remove included artist {full_name}"))
-                    .icon(IconName::Close)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_include_artist(user_id, cx);
-                    })),
+                div().flex_shrink_0().child(
+                    Button::new(SharedString::from(format!("active-artist-inc-{user_id}")))
+                        .primary()
+                        .xsmall()
+                        .label(format!("+ {short}"))
+                        .tooltip(format!("Remove included artist {full_name}"))
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_include_artist(user_id, cx);
+                        })),
+                ),
             );
         }
         for &user_id in exclude {
             let full_name = self.artist_chip_label(user_id);
             let short = truncate_chip_label(&full_name, MAX_ARTIST_CHIP_CHARS);
             bar = bar.child(
-                Button::new(SharedString::from(format!("active-artist-exc-{user_id}")))
-                    .danger()
-                    .xsmall()
-                    .label(format!("- {short}"))
-                    .tooltip(format!("Remove excluded artist {full_name}"))
-                    .icon(IconName::Close)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_exclude_artist(user_id, cx);
-                    })),
+                div().flex_shrink_0().child(
+                    Button::new(SharedString::from(format!("active-artist-exc-{user_id}")))
+                        .danger()
+                        .xsmall()
+                        .label(format!("- {short}"))
+                        .tooltip(format!("Remove excluded artist {full_name}"))
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_exclude_artist(user_id, cx);
+                        })),
+                ),
             );
         }
-        Some(bar.into_any_element())
+        bar.into_any_element()
     }
 
     fn render_artist_row(
@@ -232,6 +239,7 @@ impl WorkspaceView {
             .w_full()
             .min_w_0()
             .gap_2()
+            .child(self.render_active_artist_chips(cx))
             .child(
                 h_flex()
                     .w_full()
@@ -251,7 +259,6 @@ impl WorkspaceView {
                             .child(format!("{artist_count} artists")),
                     ),
             )
-            .when_some(self.render_active_artist_chips(cx), ParentElement::child)
             .child(
                 div()
                     .w_full()
