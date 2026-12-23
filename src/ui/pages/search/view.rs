@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use super::{SearchTab, TrendingStatus};
-use crate::pixiv::SearchDateRange;
+use crate::pixiv::{SearchDateRange, TrendingTag};
 use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
@@ -247,6 +247,97 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_trending_tag_card(ix: usize, trend: &TrendingTag, cx: &Context<Self>) -> AnyElement {
+        let tag = trend.tag.clone();
+        let illust_id = trend.illust.id;
+        let illust_tooltip = if trend.illust.title.trim().is_empty() {
+            "Open illustration".to_owned()
+        } else {
+            format!("Open illustration: {}", trend.illust.title)
+        };
+        let thumb = if trend.illust.image_urls.square_medium.is_empty() {
+            trend.illust.image_urls.medium.clone()
+        } else {
+            trend.illust.image_urls.square_medium.clone()
+        };
+        let radius = cx.theme().radius;
+        let group_name = SharedString::from(format!("trending-card-{ix}"));
+        let open_illust_btn = Button::new(SharedString::from(format!("trending-open-illust-{ix}")))
+            .ghost()
+            .xsmall()
+            .rounded_full()
+            .bg(cx.theme().background.opacity(0.82))
+            .icon(IconName::Image)
+            .tooltip(illust_tooltip)
+            .accessibility_label("Open illustration")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_illust_from_active_list(illust_id, cx);
+            }));
+
+        div()
+            .id(SharedString::from(format!("trending-tag-{ix}")))
+            .group(group_name.clone())
+            .w(px(148.))
+            .h(px(148.))
+            .relative()
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(cx.theme().muted)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_search_tag(&tag, window, cx);
+            }))
+            .child(
+                img(SharedString::from(thumb))
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_1p5()
+                    .right_1p5()
+                    .opacity(0.0)
+                    .group_hover(group_name, |style| style.opacity(1.0))
+                    .child(open_illust_btn),
+            )
+            .child(
+                v_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .rounded_b(radius)
+                    .px_2()
+                    .py_1p5()
+                    .bg(cx.theme().background.opacity(0.82))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(format!("#{}", trend.tag)),
+                    )
+                    .when_some(trend.translated_name.as_ref(), |col, en| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(en.clone()),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_trending_landing(&self, cx: &Context<Self>) -> AnyElement {
         let section = v_flex().w_full().gap_3().child(
             div()
@@ -278,65 +369,7 @@ impl WorkspaceView {
 
         let mut wrap = h_flex().w_full().flex_wrap().gap_2p5();
         for (ix, trend) in self.search.trending.iter().enumerate() {
-            let tag = trend.tag.clone();
-            let thumb = if trend.illust.image_urls.square_medium.is_empty() {
-                trend.illust.image_urls.medium.clone()
-            } else {
-                trend.illust.image_urls.square_medium.clone()
-            };
-            let radius = cx.theme().radius;
-            wrap = wrap.child(
-                div()
-                    .id(SharedString::from(format!("trending-tag-{ix}")))
-                    .w(px(148.))
-                    .h(px(148.))
-                    .relative()
-                    .rounded(radius)
-                    .overflow_hidden()
-                    .bg(cx.theme().muted)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_search_tag(&tag, window, cx);
-                    }))
-                    .child(
-                        img(SharedString::from(thumb))
-                            .size_full()
-                            .rounded(radius)
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(
-                        v_flex()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .rounded_b(radius)
-                            .px_2()
-                            .py_1p5()
-                            .bg(cx.theme().background.opacity(0.82))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(cx.theme().foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(format!("#{}", trend.tag)),
-                            )
-                            .when_some(trend.translated_name.as_ref(), |col, en| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(en.clone()),
-                                )
-                            }),
-                    ),
-            );
+            wrap = wrap.child(Self::render_trending_tag_card(ix, trend, cx));
         }
 
         section.child(wrap).into_any_element()

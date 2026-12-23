@@ -412,7 +412,17 @@ impl WorkspaceView {
             Page::Feed => Some(Self::context_from_illusts(&self.feeds.feed.illusts)),
             Page::Search => match self.search.tab {
                 SearchTab::Illustrations => {
-                    Some(Self::context_from_illusts(&self.search.visible_illusts))
+                    if self.search.query.word.trim().is_empty() {
+                        let trending_illusts: Vec<PixivIllust> = self
+                            .search
+                            .trending
+                            .iter()
+                            .map(|trend| trend.illust.clone())
+                            .collect();
+                        Some(Self::context_from_illusts(&trending_illusts))
+                    } else {
+                        Some(Self::context_from_illusts(&self.search.visible_illusts))
+                    }
                 }
                 SearchTab::Users => {
                     Self::context_from_artist_previews(&self.search.users, illust_id)
