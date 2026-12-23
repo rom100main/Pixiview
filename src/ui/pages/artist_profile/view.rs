@@ -28,6 +28,8 @@ use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
+const ARTIST_BANNER_HEIGHT_PX: f32 = 164.0;
+
 impl WorkspaceView {
     fn render_artist_banner(detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
         let banner_url = detail
@@ -38,8 +40,10 @@ impl WorkspaceView {
 
         let radius = cx.theme().radius;
         div()
+            .relative()
             .w_full()
-            .h(px(164.))
+            .h(px(ARTIST_BANNER_HEIGHT_PX))
+            .flex_shrink_0()
             .rounded(radius)
             .overflow_hidden()
             .border_1()
@@ -48,11 +52,63 @@ impl WorkspaceView {
             .when_some(banner_url, |frame, url| {
                 frame.child(
                     img(SharedString::from(url.to_owned()))
+                        .absolute()
+                        .inset_0()
                         .size_full()
                         .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 )
             })
+            .into_any_element()
+    }
+
+    fn render_artist_loading_header(cx: &Context<Self>) -> AnyElement {
+        let radius = cx.theme().radius;
+        let muted_fill = cx.theme().secondary.opacity(0.45);
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(ARTIST_BANNER_HEIGHT_PX))
+                    .flex_shrink_0()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(muted_fill)
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(Spinner::new().color(cx.theme().primary))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Loading artist profile…"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(rems(3.5))
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(rems(3.5))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(muted_fill),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(div().w(px(180.)).h_5().rounded_sm().bg(muted_fill))
+                            .child(div().w(px(110.)).h_3().rounded_sm().bg(muted_fill)),
+                    ),
+            )
+            .child(div().w(px(280.)).h_4().rounded_sm().bg(muted_fill))
             .into_any_element()
     }
 
@@ -270,20 +326,7 @@ impl WorkspaceView {
                 .child(self.render_artist_identity_row(detail, cx))
                 .child(Self::render_artist_stats_and_links(detail, cx));
         } else if self.artist.detail_status.is_loading() {
-            header = header.child(
-                h_flex()
-                    .w_full()
-                    .py_6()
-                    .justify_center()
-                    .gap_2()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Loading artist profile…"),
-                    ),
-            );
+            header = header.child(Self::render_artist_loading_header(cx));
         }
 
         header = header.child(self.render_artist_tabs(cx));
