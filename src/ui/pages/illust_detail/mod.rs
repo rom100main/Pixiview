@@ -342,19 +342,19 @@ impl WorkspaceView {
         illust_id: i64,
         cx: &mut Context<Self>,
     ) {
-        if let Some(list) = self.capture_detail_context_for_active_page(illust_id)
-            && list.iter().any(|item| item.id == illust_id)
-        {
-            self.detail.context_list = list;
-        } else if !self
-            .detail
-            .context_list
-            .iter()
-            .any(|item| item.id == illust_id)
-        {
-            self.detail.context_list = Arc::from([]);
-        }
-        self.navigate_to(Page::IllustDetail(illust_id), cx);
+        let next_context = match self.capture_detail_context_for_active_page(illust_id) {
+            Some(list) if list.iter().any(|item| item.id == illust_id) => Some(list),
+            _ if self
+                .detail
+                .context_list
+                .iter()
+                .any(|item| item.id == illust_id) =>
+            {
+                None
+            }
+            _ => Some(Arc::from([])),
+        };
+        self.navigate_to_with_detail_context(Page::IllustDetail(illust_id), next_context, cx);
     }
 
     /// Steps to a Previous / Next neighbor while keeping the existing source context list.
@@ -363,6 +363,7 @@ impl WorkspaceView {
     }
 
     pub(in crate::ui) fn load_illust_detail(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+        self.detail.neighbors = select_list_neighbors(&self.detail.context_list, illust_id);
         if self.detail.illust_id == Some(illust_id)
             && (self.detail.illust.is_some() || self.detail.detail_status.is_loading())
         {
@@ -378,7 +379,6 @@ impl WorkspaceView {
         self.detail.illust_id = Some(illust_id);
         self.detail.illust = None;
         self.detail.page_urls = Arc::from([]);
-        self.detail.neighbors = select_list_neighbors(&self.detail.context_list, illust_id);
         self.detail.comments = Arc::from([]);
         self.detail.comments_next_url = None;
         self.detail.comments_status = LoadStatus::Loading;

@@ -1,8 +1,11 @@
 //! Bounded back/forward [`NavigationHistory`] ring buffer (`WaveCloud` pattern)
 //! and top-level [`Page`] routing definitions.
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+
+use crate::ui::pages::illust_detail::ContextIllustItem;
 
 const DEFAULT_HISTORY_CAPACITY: usize = 40;
 
@@ -34,6 +37,7 @@ impl Page {
 pub struct NavigationSnapshot {
     pub page: Page,
     pub global_query: String,
+    pub detail_context: Arc<[ContextIllustItem]>,
 }
 
 /// Pure, bounded back/forward navigation stack.
@@ -111,13 +115,63 @@ impl<T> NavigationHistory<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{NavigationHistory, NavigationSnapshot, Page};
+    use crate::ui::pages::illust_detail::ContextIllustItem;
 
     fn snap(page: Page, query: &str) -> NavigationSnapshot {
         NavigationSnapshot {
             page,
             global_query: query.to_owned(),
+            detail_context: Arc::from([]),
         }
+    }
+
+    #[test]
+    fn detail_context_list_survives_back_and_forward_navigation() {
+        let mut history = NavigationHistory::with_capacity(8);
+        let home_list: Arc<[ContextIllustItem]> = Arc::from([
+            ContextIllustItem {
+                id: 1,
+                thumb_url: "https://i.pximg.net/1.jpg".to_owned(),
+            },
+            ContextIllustItem {
+                id: 2,
+                thumb_url: "https://i.pximg.net/2.jpg".to_owned(),
+            },
+        ]);
+        let related_list: Arc<[ContextIllustItem]> = Arc::from([
+            ContextIllustItem {
+                id: 99,
+                thumb_url: "https://i.pximg.net/99.jpg".to_owned(),
+            },
+            ContextIllustItem {
+                id: 100,
+                thumb_url: "https://i.pximg.net/100.jpg".to_owned(),
+            },
+        ]);
+
+        let snap_a = NavigationSnapshot {
+            page: Page::IllustDetail(1),
+            global_query: String::new(),
+            detail_context: home_list.clone(),
+        };
+        let snap_b = NavigationSnapshot {
+            page: Page::IllustDetail(99),
+            global_query: String::new(),
+            detail_context: related_list.clone(),
+        };
+
+        history.push(snap_a);
+        let back = history.step_back(snap_b);
+        assert_eq!(back.as_ref().map(|s| &s.detail_context), Some(&home_list));
+
+        let Some(restored_a) = back else {
+            return;
+        };
+        let fwd = history.step_forward(restored_a);
+        assert_eq!(fwd.as_ref().map(|s| &s.detail_context), Some(&related_list));
     }
 
     #[test]

@@ -26,7 +26,7 @@ use self::components::remote_feed::{FeedKind, RemoteFeeds};
 use self::favorites_panel::BookmarkEditorState;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileState;
-use self::pages::illust_detail::IllustDetailState;
+use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
 use self::pages::search::{SearchControls, SearchState};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count};
 use self::sync::SyncState;
@@ -209,18 +209,36 @@ impl WorkspaceView {
     }
 
     fn current_snapshot(&self) -> NavigationSnapshot {
+        let detail_context = if matches!(self.nav.page, Page::IllustDetail(_)) {
+            self.detail.context_list.clone()
+        } else {
+            Arc::from([])
+        };
         NavigationSnapshot {
             page: self.nav.page.clone(),
             global_query: self.nav.global_query.clone(),
+            detail_context,
         }
     }
 
     pub(super) fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.navigate_to_with_detail_context(page, None, cx);
+    }
+
+    pub(super) fn navigate_to_with_detail_context(
+        &mut self,
+        page: Page,
+        detail_context: Option<Arc<[ContextIllustItem]>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.nav.page == page {
             return;
         }
         let snapshot = self.current_snapshot();
         self.nav.history.push(snapshot);
+        if let Some(list) = detail_context {
+            self.detail.context_list = list;
+        }
         self.nav.page = page;
         self.on_page_entered(cx);
         cx.notify();
@@ -277,6 +295,7 @@ impl WorkspaceView {
         };
         self.nav.page = target.page;
         self.nav.global_query.clone_from(&target.global_query);
+        self.detail.context_list = target.detail_context;
         self.global_search_input.update(cx, |input, cx| {
             input.set_value(target.global_query, window, cx);
         });
