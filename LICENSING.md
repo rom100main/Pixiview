@@ -10,6 +10,7 @@ itself. The authoritative license texts are the files named below.
 |---|---|
 | Original Pixiview source code | MIT |
 | Original Pixiview artwork (application icons) | MIT |
+| Drafting* Mono (lowercase `p` glyph in application icon) | OFL-1.1 |
 | Pixiview Cargo package metadata | `license = "MIT"` |
 | GPUI Kit and its `gpui-pre-*` dependencies | Apache-2.0 |
 | Lucide icons (via `gpui-kit-assets`) | ISC, plus MIT for the Feather-derived subset |

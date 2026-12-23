@@ -29,6 +29,24 @@ paths = [
     "packaging/icons/**",
 ]
 
+# --- Third-party bundled assets
+
+[[asset]]
+id = "drafting-mono"
+kind = "font"
+name = "Drafting* Mono (Medium lowercase 'p' glyph)"
+author = "Owen Earl (indestructible type*)"
+copyright = "Copyright 2021 The Drafting Mono Project Authors (https://github.com/indestructible-type/Drafting)"
+source = "https://github.com/indestructible-type/Drafting"
+revision = "v1.2"
+license = "OFL-1.1"
+license_file = "assets/licenses/texts/DraftingMono-OFL.txt"
+distribution = "packaged"
+paths = [
+    "assets/fonts/drafting-mono-p.svg",
+]
+notes = "Extracted SVG vector outline of the lowercase 'p' glyph from DraftingMono-Medium.otf (weight 500), used to render the Pixiview application icon."
+
 # --- Assets arriving via Rust dependencies
 
 [[asset]]
