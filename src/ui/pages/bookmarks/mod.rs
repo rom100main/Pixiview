@@ -93,6 +93,70 @@ impl WorkspaceView {
         row.into_any_element()
     }
 
+    fn render_empty_bookmarks_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.browse.illust_indices.is_empty() {
+            return None;
+        }
+        if self.sync.syncing {
+            let status_line = self
+                .sync
+                .live_status(Instant::now())
+                .unwrap_or_else(|| "Syncing your Pixiv bookmarks…".to_owned());
+            let detail_line = if self.sync.fetched_count > 0 {
+                format!("{status_line} ({} fetched)", self.sync.fetched_count)
+            } else {
+                status_line
+            };
+            return Some(
+                v_flex()
+                    .w_full()
+                    .py_12()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(Spinner::new().color(cx.theme().primary))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if self.sync.retry.is_some() {
+                                cx.theme().warning
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(detail_line),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        Some(
+            v_flex()
+                .w_full()
+                .py_12()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child("No bookmarks match your filters"))
+                            .description(EmptyDescription::new().child(
+                                "Adjust your search, checkboxes, tag, or artist filters to see results.",
+                            )),
+                    ),
+                )
+                .child(
+                    Button::new("reset-filters")
+                        .primary()
+                        .label("Reset filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_filters(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_controls_header(&self, cx: &Context<Self>) -> AnyElement {
         let banner_error = self
             .auth
@@ -101,71 +165,6 @@ impl WorkspaceView {
             .or(self.sync.status.as_ref())
             .or(self.browse.status.as_ref())
             .cloned();
-
-        let empty_section = if self.browse.illust_indices.is_empty() {
-            if self.sync.syncing {
-                let status_line = self
-                    .sync
-                    .live_status(Instant::now())
-                    .unwrap_or_else(|| "Syncing your Pixiv bookmarks…".to_owned());
-                let detail_line = if self.sync.fetched_count > 0 {
-                    format!("{status_line} ({} fetched)", self.sync.fetched_count)
-                } else {
-                    status_line
-                };
-                Some(
-                    v_flex()
-                        .w_full()
-                        .py_12()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(Spinner::new().color(cx.theme().primary))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(if self.sync.retry.is_some() {
-                                    cx.theme().warning
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .child(detail_line),
-                        )
-                        .into_any_element(),
-                )
-            } else {
-                Some(
-                    v_flex()
-                        .w_full()
-                        .py_12()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(
-                            Empty::new().header(
-                                EmptyHeader::new()
-                                    .title(
-                                        EmptyTitle::new().child("No bookmarks match your filters"),
-                                    )
-                                    .description(EmptyDescription::new().child(
-                                        "Adjust your search, checkboxes, tag, or artist filters to see results.",
-                                    )),
-                            ),
-                        )
-                        .child(
-                            Button::new("reset-filters")
-                                .primary()
-                                .label("Reset filters")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.reset_filters(window, cx);
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            }
-        } else {
-            None
-        };
 
         v_flex()
             .w_full()
@@ -179,10 +178,16 @@ impl WorkspaceView {
             .child(
                 v_flex()
                     .w_full()
-                    .child(self.render_sync_status_line(cx))
-                    .child(self.render_toolbar(cx)),
+                    .gap_1p5()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(self.render_sync_status_line(cx))
+                            .child(self.render_toolbar(cx)),
+                    )
+                    .child(self.render_filter_checkboxes(cx)),
             )
-            .child(self.render_filter_checkboxes(cx))
             .child(
                 h_flex()
                     .w_full()
@@ -191,7 +196,10 @@ impl WorkspaceView {
                     .child(div().flex_1().min_w_0().child(self.render_tag_panel(cx)))
                     .child(div().flex_1().min_w_0().child(self.render_artist_panel(cx))),
             )
-            .when_some(empty_section, ParentElement::child)
+            .when_some(
+                self.render_empty_bookmarks_section(cx),
+                ParentElement::child,
+            )
             .into_any_element()
     }
 

@@ -229,24 +229,29 @@ impl WorkspaceView {
             .w_full()
             .min_w_0()
             .gap_2()
-            .child(self.render_active_tag_chips(cx))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .items_center()
-                    .gap_3()
+                    .gap_1()
+                    .child(self.render_active_tag_chips(cx))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.tag_search_input).cleanable(true)),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{tag_count} tags")),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.tag_search_input).cleanable(true)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{tag_count} tags")),
+                            ),
                     ),
             )
             .child(
