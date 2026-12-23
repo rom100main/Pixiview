@@ -17,7 +17,7 @@ pub use artist::{
 pub use client::PixivClient;
 pub use feeds::{FollowRestrict, RankingMode};
 pub use illust::{CommentsPage, IllustComment, extract_illust_page_urls};
-pub use image_http::PixivHttpClient;
+pub use image_http::{PixivHttpClient, save_pixiv_images_to_downloads};
 pub use runtime::{run_blocking_init, run_on_tokio, sleep_abortable};
 pub use search::{
     PopularityTag, SearchAgeRating, SearchDateRange, SearchIllustQuery, SearchSort, SearchTarget,

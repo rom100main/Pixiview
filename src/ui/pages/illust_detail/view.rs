@@ -19,7 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, black, div, img, list, px, rems,
 };
 
-use super::{ContextIllustItem, DetailRightPaneMode, LikeStatus};
+use super::{ContextIllustItem, DetailRightPaneMode, LikeStatus, SaveStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
@@ -140,6 +140,56 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_detail_save_button(&self, cx: &Context<Self>) -> Button {
+        let page_count = self.detail.page_urls.len();
+        let (icon, label, tooltip, disabled, primary) = match self.detail.save_status {
+            SaveStatus::Idle => (
+                IconName::Download,
+                "Save".to_owned(),
+                if page_count > 1 {
+                    format!("Save all {page_count} images to Downloads")
+                } else {
+                    "Save image to Downloads".to_owned()
+                },
+                page_count == 0,
+                false,
+            ),
+            SaveStatus::Saving => (
+                IconName::Download,
+                "Saving…".to_owned(),
+                "Saving to Downloads…".to_owned(),
+                true,
+                false,
+            ),
+            SaveStatus::Saved(n) => (
+                IconName::Check,
+                if n > 1 {
+                    format!("Saved ({n})")
+                } else {
+                    "Saved".to_owned()
+                },
+                "Saved to Downloads (click to save again)".to_owned(),
+                false,
+                true,
+            ),
+        };
+        let btn = Button::new("detail-save-btn")
+            .small()
+            .icon(icon)
+            .label(label)
+            .disabled(disabled)
+            .tooltip(tooltip)
+            .accessibility_label("Save image to Downloads")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.save_current_illust(cx);
+            }));
+        if primary {
+            btn.primary()
+        } else {
+            btn.outline()
+        }
+    }
+
     fn render_detail_action_bar(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let illust_id = illust.id;
         let has_cookie = self
@@ -187,16 +237,6 @@ impl WorkspaceView {
             fav_btn.outline()
         };
 
-        let open_btn = Button::new("detail-open-pixiv")
-            .small()
-            .ghost()
-            .icon(IconName::ExternalLink)
-            .tooltip("Open on Pixiv")
-            .accessibility_label("Open on Pixiv")
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.open_url(&format!("https://www.pixiv.net/artworks/{illust_id}"));
-            }));
-
         h_flex()
             .w_full()
             .items_center()
@@ -209,7 +249,7 @@ impl WorkspaceView {
                     .child(like_btn)
                     .child(fav_btn),
             )
-            .child(open_btn)
+            .child(self.render_detail_save_button(cx))
             .into_any_element()
     }
 

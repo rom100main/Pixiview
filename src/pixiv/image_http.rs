@@ -152,6 +152,109 @@ async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Extracts a safe basename from a Pixiv CDN image URL (e.g. `123456789_p0.png`),
+/// falling back to `{illust_id}_p{page_index}.jpg` if the path segment is missing or unsafe.
+#[must_use]
+pub fn download_filename_for_url(raw_url: &str, illust_id: i64, page_index: usize) -> String {
+    if let Ok(uri) = raw_url.parse::<Uri>()
+        && let Some(raw_name) = uri.path().rsplit('/').next().map(str::trim)
+        && !raw_name.is_empty()
+        && !raw_name.contains("..")
+        && raw_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return raw_name.to_owned();
+    }
+    format!("{illust_id}_p{page_index}.jpg")
+}
+
+/// Saves all full-resolution `urls` of an illustration into the user's Downloads folder.
+/// Reuses already-cached full-resolution files from Pixiview's local cache when present,
+/// otherwise fetches them from `*.pximg.net` with the required Pixiv `Referer` header.
+///
+/// # Errors
+/// Returns a human-readable error message if the Downloads folder cannot be resolved,
+/// a URL is invalid/disallowed, or network/disk I/O fails.
+pub async fn save_pixiv_images_to_downloads(
+    urls: Vec<String>,
+    illust_id: i64,
+) -> std::result::Result<usize, String> {
+    if urls.is_empty() {
+        return Err("No image URL available to save.".to_owned());
+    }
+    let downloads_dir =
+        dirs::download_dir().ok_or_else(|| "Could not locate your Downloads folder.".to_owned())?;
+
+    let runtime = shared_http_runtime().map_err(|e| format!("HTTP runtime error: {e}"))?;
+    runtime
+        .spawn(async move {
+            tokio::fs::create_dir_all(&downloads_dir)
+                .await
+                .map_err(|e| format!("Failed to prepare Downloads folder: {e}"))?;
+
+            let cache_dir = default_cache_dir();
+            let client = reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(READ_TIMEOUT)
+                .redirect(redirect::Policy::limited(10))
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+            let mut saved = 0_usize;
+            for (index, raw_url) in urls.iter().enumerate() {
+                let uri = raw_url
+                    .parse::<Uri>()
+                    .map_err(|_| format!("Invalid image URL: {raw_url}"))?;
+                if !is_pixiv_image_uri(&uri) {
+                    return Err("Refused to download non-Pixiv image URL.".to_owned());
+                }
+
+                let cached_path = cache_dir
+                    .as_deref()
+                    .and_then(|dir| cache_path_for_uri(dir, &uri));
+                let bytes = if let Some(ref path) = cached_path
+                    && let Ok(cached) = tokio::fs::read(path).await
+                    && !cached.is_empty()
+                {
+                    cached
+                } else {
+                    let resp = client
+                        .get(raw_url)
+                        .header(REFERER, PIXIV_REFERER)
+                        .header(USER_AGENT, PIXIV_IMAGE_USER_AGENT)
+                        .send()
+                        .await
+                        .map_err(|e| format!("Failed to download image: {e}"))?;
+                    if !resp.status().is_success() {
+                        return Err(format!("Pixiv image CDN returned HTTP {}", resp.status()));
+                    }
+                    let data = resp
+                        .bytes()
+                        .await
+                        .map_err(|e| format!("Failed to read image bytes: {e}"))?
+                        .to_vec();
+                    if let Some(ref path) = cached_path
+                        && !data.is_empty()
+                    {
+                        write_cache_atomic(path, &data).await;
+                    }
+                    data
+                };
+
+                let filename = download_filename_for_url(raw_url, illust_id, index);
+                let target_path = downloads_dir.join(filename);
+                tokio::fs::write(&target_path, &bytes)
+                    .await
+                    .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))?;
+                saved = saved.saturating_add(1);
+            }
+            Ok(saved)
+        })
+        .await
+        .map_err(|e| format!("Image save task failed: {e}"))?
+}
+
 /// GPUI `HttpClient` using `reqwest` that attaches Pixiv CDN headers
 /// and caches `*.pximg.net` thumbnails on disk with bounded concurrency.
 pub struct PixivHttpClient {
@@ -360,5 +463,18 @@ mod tests {
         let traversal = parse_uri("https://i.pximg.net/a/..secret.jpg")
             .and_then(|uri| cache_path_for_uri(base, &uri));
         assert_eq!(traversal, None);
+
+        assert_eq!(
+            super::download_filename_for_url(
+                "https://i.pximg.net/img-original/img/2025/01/01/123456789_p0.png",
+                123_456_789,
+                0
+            ),
+            "123456789_p0.png"
+        );
+        assert_eq!(
+            super::download_filename_for_url("https://i.pximg.net/a/..evil.png", 42, 2),
+            "42_p2.jpg"
+        );
     }
 }

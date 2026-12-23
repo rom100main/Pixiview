@@ -13,6 +13,7 @@ use self::lightbox::LightboxState;
 use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
     BookmarkPage, CommentsPage, IllustComment, PixivIllust, UserPreview, extract_illust_page_urls,
+    save_pixiv_images_to_downloads,
 };
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
 use crate::ui::navigation::Page;
@@ -83,6 +84,14 @@ pub enum LikeStatus {
     Sending,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStatus {
+    #[default]
+    Idle,
+    Saving,
+    Saved(usize),
+}
+
 pub struct IllustDetailState {
     pub illust_id: Option<i64>,
     pub illust: Option<PixivIllust>,
@@ -98,6 +107,7 @@ pub struct IllustDetailState {
     pub right_mode: DetailRightPaneMode,
     pub liked_ids: HashSet<i64>,
     pub like_status: LikeStatus,
+    pub save_status: SaveStatus,
     pub detail_status: LoadStatus,
     pub error: Option<String>,
     pub generation: Generation,
@@ -107,6 +117,7 @@ pub struct IllustDetailState {
     pub comments_task: Option<Task<()>>,
     pub related_task: Option<Task<()>>,
     pub like_task: Option<Task<()>>,
+    pub save_task: Option<Task<()>>,
     pub images_scroll: ListState,
     pub synced_image_count: usize,
     pub last_viewer_width: f32,
@@ -134,6 +145,7 @@ impl Default for IllustDetailState {
             right_mode: DetailRightPaneMode::Metadata,
             liked_ids: HashSet::new(),
             like_status: LikeStatus::Idle,
+            save_status: SaveStatus::Idle,
             detail_status: LoadStatus::Idle,
             error: None,
             generation: Generation::default(),
@@ -143,6 +155,7 @@ impl Default for IllustDetailState {
             comments_task: None,
             related_task: None,
             like_task: None,
+            save_task: None,
             images_scroll: ListState::new(0, ListAlignment::Top, px(500.)),
             synced_image_count: 0,
             last_viewer_width: 560.0,
@@ -194,11 +207,58 @@ impl IllustDetailState {
         );
     }
 
+    pub fn reset_for_load(&mut self, illust_id: i64) -> (Generation, Generation, Generation) {
+        let generation = self.generation.bump();
+        let comments_gen = self.comments_generation.bump();
+        let related_gen = self.related_generation.bump();
+        self.illust_id = Some(illust_id);
+        self.illust = None;
+        self.page_urls = Arc::from([]);
+        self.comments = Arc::from([]);
+        self.comments_next_url = None;
+        self.comments_status = LoadStatus::Loading;
+        self.related = Arc::from([]);
+        self.related_next_url = None;
+        self.related_status = LoadStatus::Loading;
+        self.right_mode = DetailRightPaneMode::Metadata;
+        self.save_status = SaveStatus::Idle;
+        self.save_task = None;
+        self.detail_status = LoadStatus::Loading;
+        self.error = None;
+        self.lightbox.close();
+        sync_list_rows(
+            &self.images_scroll,
+            0,
+            &mut self.synced_image_count,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.metadata_scroll,
+            1,
+            &mut self.synced_related_rows,
+            0,
+            false,
+        );
+        sync_list_rows(
+            &self.comments_scroll,
+            0,
+            &mut self.synced_comment_count,
+            0,
+            false,
+        );
+        self.images_scroll.scroll_to(ListOffset::default());
+        self.metadata_scroll.scroll_to(ListOffset::default());
+        self.comments_scroll.scroll_to(ListOffset::default());
+        (generation, comments_gen, related_gen)
+    }
+
     pub fn clear(&mut self) {
         self.detail_task = None;
         self.comments_task = None;
         self.related_task = None;
         self.like_task = None;
+        self.save_task = None;
         self.generation.advance();
         self.comments_generation.advance();
         self.related_generation.advance();
@@ -215,6 +275,7 @@ impl IllustDetailState {
         self.related_status = LoadStatus::Idle;
         self.right_mode = DetailRightPaneMode::Metadata;
         self.like_status = LikeStatus::Idle;
+        self.save_status = SaveStatus::Idle;
         self.detail_status = LoadStatus::Idle;
         self.error = None;
         self.lightbox.close();
@@ -414,46 +475,7 @@ impl WorkspaceView {
             return;
         };
 
-        let generation = self.detail.generation.bump();
-        let comments_gen = self.detail.comments_generation.bump();
-        let related_gen = self.detail.related_generation.bump();
-        self.detail.illust_id = Some(illust_id);
-        self.detail.illust = None;
-        self.detail.page_urls = Arc::from([]);
-        self.detail.comments = Arc::from([]);
-        self.detail.comments_next_url = None;
-        self.detail.comments_status = LoadStatus::Loading;
-        self.detail.related = Arc::from([]);
-        self.detail.related_next_url = None;
-        self.detail.related_status = LoadStatus::Loading;
-        self.detail.right_mode = DetailRightPaneMode::Metadata;
-        self.detail.detail_status = LoadStatus::Loading;
-        self.detail.error = None;
-        self.detail.lightbox.close();
-        sync_list_rows(
-            &self.detail.images_scroll,
-            0,
-            &mut self.detail.synced_image_count,
-            0,
-            false,
-        );
-        sync_list_rows(
-            &self.detail.metadata_scroll,
-            1,
-            &mut self.detail.synced_related_rows,
-            0,
-            false,
-        );
-        sync_list_rows(
-            &self.detail.comments_scroll,
-            0,
-            &mut self.detail.synced_comment_count,
-            0,
-            false,
-        );
-        self.detail.images_scroll.scroll_to(ListOffset::default());
-        self.detail.metadata_scroll.scroll_to(ListOffset::default());
-        self.detail.comments_scroll.scroll_to(ListOffset::default());
+        let (generation, comments_gen, related_gen) = self.detail.reset_for_load(illust_id);
         cx.notify();
 
         let client = self.client.clone();
@@ -661,6 +683,42 @@ impl WorkspaceView {
                     }
                     Err(error) => {
                         this.detail.error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn save_current_illust(&mut self, cx: &mut Context<Self>) {
+        if self.detail.save_status == SaveStatus::Saving {
+            return;
+        }
+        let Some(illust_id) = self.detail.illust_id else {
+            return;
+        };
+        let urls: Vec<String> = self.detail.page_urls.iter().cloned().collect();
+        if urls.is_empty() {
+            return;
+        }
+        let generation = self.detail.generation;
+        self.detail.save_status = SaveStatus::Saving;
+        self.detail.error = None;
+        cx.notify();
+
+        self.detail.save_task = Some(cx.spawn(async move |this, cx| {
+            let result = save_pixiv_images_to_downloads(urls, illust_id).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(count) => {
+                        this.detail.save_status = SaveStatus::Saved(count);
+                    }
+                    Err(error) => {
+                        this.detail.save_status = SaveStatus::Idle;
+                        this.detail.error = Some(error);
                     }
                 }
                 cx.notify();
