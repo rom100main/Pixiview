@@ -444,7 +444,7 @@ impl WorkspaceView {
         )
     }
 
-    fn render_related_illusts_section(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_related_header(&self, cx: &Context<Self>) -> AnyElement {
         let mut section = v_flex()
             .w_full()
             .pt_3()
@@ -460,77 +460,35 @@ impl WorkspaceView {
             );
 
         if self.detail.related_status.is_loading() && self.detail.related.is_empty() {
-            return section
-                .child(
-                    h_flex()
-                        .w_full()
-                        .py_4()
-                        .justify_center()
-                        .child(Spinner::new().small().color(cx.theme().primary)),
-                )
-                .into_any_element();
-        }
-
-        if self.detail.related.is_empty() {
-            return section
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No recommendations available."),
-                )
-                .into_any_element();
-        }
-
-        let mut grid = v_flex().w_full().gap_2();
-        for pair in self.detail.related.chunks(2) {
-            let mut row = h_flex().w_full().gap_2();
-            for item in pair {
-                let data = CardData::from_remote(item);
-                row = row.child(render_illust_card(
-                    &data,
-                    RELATED_TILE_PX,
-                    CardOptions::RELATED,
-                    cx,
-                ));
-            }
-            if pair.len() < 2 {
-                row = row.child(div().flex_1().min_w_0());
-            }
-            grid = grid.child(row);
-        }
-        section = section.child(grid);
-
-        if self.detail.related_status.is_loading_more() {
             section = section.child(
                 h_flex()
                     .w_full()
-                    .py_2()
+                    .py_4()
                     .justify_center()
                     .child(Spinner::new().small().color(cx.theme().primary)),
             );
-        } else if self.detail.related_next_url.is_some() {
+        } else if self.detail.related.is_empty() {
             section = section.child(
-                h_flex().w_full().pt_1().justify_center().child(
-                    Button::new("detail-related-load-more")
-                        .outline()
-                        .small()
-                        .label("Load more")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.load_more_detail_related(cx);
-                        })),
-                ),
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No recommendations available."),
             );
         }
 
         section.into_any_element()
     }
 
-    fn render_detail_metadata_pane(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
+    fn render_detail_metadata_header(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(illust) = self.detail.illust.as_ref() else {
+            return div().into_any_element();
+        };
         let caption = clean_pixiv_html(&illust.caption);
         let mut col = v_flex()
             .w_full()
-            .p_4()
+            .px_4()
+            .pt_4()
+            .pb_2()
             .gap_3()
             .child(self.render_detail_action_bar(illust, cx))
             .child(
@@ -573,20 +531,90 @@ impl WorkspaceView {
         if let Some(strip) = self.render_neighbors_strip(cx) {
             col = col.child(strip);
         }
-        col = col
-            .child(self.render_comments_preview(cx))
-            .child(self.render_related_illusts_section(cx));
+        col.child(self.render_comments_preview(cx))
+            .child(self.render_related_header(cx))
+            .into_any_element()
+    }
 
+    fn render_related_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
+        let total = self.detail.related.len();
+        let total_rows = total.div_ceil(2);
+
+        if row_index.saturating_add(2) >= total_rows
+            && self.detail.related_next_url.is_some()
+            && self.detail.related_status.is_idle()
+        {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.load_more_detail_related(cx);
+                });
+            })
+            .detach();
+        }
+
+        let start = row_index.saturating_mul(2);
+        let end = start.saturating_add(2).min(total);
+        let mut row = h_flex().w_full().px_4().gap_2().pb_2();
+        let mut rendered = 0_usize;
+        if let Some(slice) = self.detail.related.get(start..end) {
+            for item in slice {
+                rendered = rendered.saturating_add(1);
+                let data = CardData::from_remote(item);
+                row = row.child(render_illust_card(
+                    &data,
+                    RELATED_TILE_PX,
+                    CardOptions::RELATED,
+                    cx,
+                ));
+            }
+        }
+        if rendered < 2 {
+            row = row.child(div().flex_1().min_w_0());
+        }
+
+        let is_last = row_index.saturating_add(1) == total_rows;
+        v_flex()
+            .w_full()
+            .child(row)
+            .when(
+                is_last && self.detail.related_status.is_loading_more(),
+                |c| {
+                    c.child(
+                        h_flex()
+                            .w_full()
+                            .py_3()
+                            .justify_center()
+                            .child(Spinner::new().small().color(cx.theme().primary)),
+                    )
+                },
+            )
+            .when(is_last, Styled::pb_2)
+            .into_any_element()
+    }
+
+    fn render_detail_metadata_pane(&self, cx: &Context<Self>) -> AnyElement {
+        let scroll = self.detail.metadata_scroll.clone();
         div()
-            .id("detail-metadata-scroll")
+            .relative()
             .w(px(DETAIL_RIGHT_PANEL_PX))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
-            .overflow_y_scroll()
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(col)
+            .child(
+                list(
+                    scroll.clone(),
+                    cx.processor(|this, index: usize, _, cx| {
+                        let Some(row_index) = index.checked_sub(1) else {
+                            return this.render_detail_metadata_header(cx);
+                        };
+                        this.render_related_row(row_index, cx)
+                    }),
+                )
+                .size_full(),
+            )
+            .child(Scrollbar::vertical(&scroll))
             .into_any_element()
     }
 
@@ -617,7 +645,7 @@ impl WorkspaceView {
                         .child(Spinner::new().color(cx.theme().primary))
                         .into_any_element()
                 },
-                |illust| self.render_detail_metadata_pane(illust, cx),
+                |_| self.render_detail_metadata_pane(cx),
             ),
         };
 

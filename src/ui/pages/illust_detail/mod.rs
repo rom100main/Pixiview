@@ -109,6 +109,8 @@ pub struct IllustDetailState {
     pub images_scroll: ListState,
     pub synced_image_count: usize,
     pub last_viewer_width: f32,
+    pub metadata_scroll: ListState,
+    pub synced_related_rows: usize,
     pub comments_scroll: ListState,
     pub synced_comment_count: usize,
     pub lightbox: LightboxState,
@@ -143,6 +145,8 @@ impl Default for IllustDetailState {
             images_scroll: ListState::new(0, ListAlignment::Top, px(500.)),
             synced_image_count: 0,
             last_viewer_width: 560.0,
+            metadata_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
+            synced_related_rows: 0,
             comments_scroll: ListState::new(0, ListAlignment::Top, px(240.)),
             synced_comment_count: 0,
             lightbox: LightboxState::default(),
@@ -164,6 +168,13 @@ impl IllustDetailState {
                 .splice(0..self.synced_image_count, img_count);
             self.synced_image_count = img_count;
             self.last_viewer_width = clamped_width;
+        }
+
+        let related_rows = self.related.len().div_ceil(2);
+        if related_rows != self.synced_related_rows {
+            let old_end = 1_usize.saturating_add(self.synced_related_rows);
+            self.metadata_scroll.splice(1..old_end, related_rows);
+            self.synced_related_rows = related_rows;
         }
 
         let comment_count = self.comments.len();
@@ -390,6 +401,7 @@ impl WorkspaceView {
         self.detail.error = None;
         self.detail.lightbox.close();
         self.detail.images_scroll.scroll_to(ListOffset::default());
+        self.detail.metadata_scroll.scroll_to(ListOffset::default());
         self.detail.comments_scroll.scroll_to(ListOffset::default());
         cx.notify();
 
