@@ -1,4 +1,5 @@
-//! Illustration Detail page state, parallel metadata/works/comments loaders, and Like action.
+//! Illustration Detail page state, parallel metadata/comments/related loaders,
+//! source-list neighbor navigation, and Like action.
 mod comments;
 mod lightbox;
 mod view;
@@ -11,12 +12,61 @@ use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 use self::lightbox::LightboxState;
 use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
-    ArtistNeighbors, BookmarkPage, CommentsPage, IllustComment, PixivIllust, UserWorkType,
-    extract_illust_page_urls, select_artist_neighbors,
+    BookmarkPage, CommentsPage, IllustComment, PixivIllust, UserPreview, extract_illust_page_urls,
 };
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
-use crate::ui::pages::search::LoadStatus;
+use crate::ui::navigation::Page;
+use crate::ui::pages::artist_profile::ArtistTab;
+use crate::ui::pages::search::{LoadStatus, SearchTab};
 use crate::ui::{Generation, WorkspaceView};
+
+/// Lightweight artwork thumbnail entry captured from the source list where an illustration
+/// was opened, powering instant zero-API-call Previous / Current / Next navigation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextIllustItem {
+    pub id: i64,
+    pub thumb_url: String,
+}
+
+impl ContextIllustItem {
+    #[must_use]
+    pub fn from_remote(illust: &PixivIllust) -> Self {
+        let thumb_url = if illust.image_urls.square_medium.is_empty() {
+            illust.image_urls.medium.clone()
+        } else {
+            illust.image_urls.square_medium.clone()
+        };
+        Self {
+            id: illust.id,
+            thumb_url,
+        }
+    }
+}
+
+/// Immediate `(previous, current, next)` neighbors within the active browse context list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IllustNeighbors {
+    pub previous: Option<ContextIllustItem>,
+    pub current: Option<ContextIllustItem>,
+    pub next: Option<ContextIllustItem>,
+}
+
+/// Selects the immediate `(previous, current, next)` neighbors around `current_id`
+/// in the source list where the user opened the illustration.
+#[must_use]
+pub fn select_list_neighbors(list: &[ContextIllustItem], current_id: i64) -> IllustNeighbors {
+    let Some(pos) = list.iter().position(|item| item.id == current_id) else {
+        return IllustNeighbors::default();
+    };
+    let previous = pos.checked_sub(1).and_then(|ix| list.get(ix)).cloned();
+    let current = list.get(pos).cloned();
+    let next = pos.checked_add(1).and_then(|ix| list.get(ix)).cloned();
+    IllustNeighbors {
+        previous,
+        current,
+        next,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DetailRightPaneMode {
@@ -36,7 +86,8 @@ pub struct IllustDetailState {
     pub illust_id: Option<i64>,
     pub illust: Option<PixivIllust>,
     pub page_urls: Arc<[String]>,
-    pub neighbors: ArtistNeighbors,
+    pub context_list: Arc<[ContextIllustItem]>,
+    pub neighbors: IllustNeighbors,
     pub comments: Arc<[IllustComment]>,
     pub comments_next_url: Option<String>,
     pub comments_status: LoadStatus,
@@ -52,7 +103,6 @@ pub struct IllustDetailState {
     pub comments_generation: Generation,
     pub related_generation: Generation,
     pub detail_task: Option<Task<()>>,
-    pub works_task: Option<Task<()>>,
     pub comments_task: Option<Task<()>>,
     pub related_task: Option<Task<()>>,
     pub like_task: Option<Task<()>>,
@@ -70,7 +120,8 @@ impl Default for IllustDetailState {
             illust_id: None,
             illust: None,
             page_urls: Arc::from([]),
-            neighbors: ArtistNeighbors::default(),
+            context_list: Arc::from([]),
+            neighbors: IllustNeighbors::default(),
             comments: Arc::from([]),
             comments_next_url: None,
             comments_status: LoadStatus::Idle,
@@ -86,7 +137,6 @@ impl Default for IllustDetailState {
             comments_generation: Generation::default(),
             related_generation: Generation::default(),
             detail_task: None,
-            works_task: None,
             comments_task: None,
             related_task: None,
             like_task: None,
@@ -126,7 +176,6 @@ impl IllustDetailState {
 
     pub fn clear(&mut self) {
         self.detail_task = None;
-        self.works_task = None;
         self.comments_task = None;
         self.related_task = None;
         self.like_task = None;
@@ -136,7 +185,8 @@ impl IllustDetailState {
         self.illust_id = None;
         self.illust = None;
         self.page_urls = Arc::from([]);
-        self.neighbors = ArtistNeighbors::default();
+        self.context_list = Arc::from([]);
+        self.neighbors = IllustNeighbors::default();
         self.comments = Arc::from([]);
         self.comments_next_url = None;
         self.comments_status = LoadStatus::Idle;
@@ -208,6 +258,110 @@ impl WorkspaceView {
         }
     }
 
+    fn context_from_illusts(items: &[PixivIllust]) -> Arc<[ContextIllustItem]> {
+        Arc::from(
+            items
+                .iter()
+                .map(ContextIllustItem::from_remote)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn context_from_artist_previews(
+        previews: &[UserPreview],
+        illust_id: i64,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        previews
+            .iter()
+            .find(|p| p.illusts.iter().any(|i| i.id == illust_id))
+            .map(|p| Self::context_from_illusts(&p.illusts))
+    }
+
+    fn capture_bookmarks_context(&self, illust_id: i64) -> Option<Arc<[ContextIllustItem]>> {
+        let index = self.browse.index.as_ref()?;
+        let indices = &self.browse.illust_indices;
+        let pos = indices
+            .iter()
+            .position(|&idx| index.illust(idx).is_some_and(|c| c.id == illust_id))?;
+        let start = pos.saturating_sub(500);
+        let end = pos.saturating_add(501).min(indices.len());
+        let slice = indices.get(start..end)?;
+        let items: Vec<ContextIllustItem> = slice
+            .iter()
+            .filter_map(|&idx| {
+                let card = index.illust(idx)?;
+                Some(ContextIllustItem {
+                    id: card.id,
+                    thumb_url: card.square_medium_url.clone(),
+                })
+            })
+            .collect();
+        Some(Arc::from(items))
+    }
+
+    fn capture_detail_context_for_active_page(
+        &self,
+        illust_id: i64,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        match self.nav.page {
+            Page::Bookmarks => self.capture_bookmarks_context(illust_id),
+            Page::Home => Some(Self::context_from_illusts(&self.feeds.home.illusts)),
+            Page::Rankings => Some(Self::context_from_illusts(&self.feeds.rankings.illusts)),
+            Page::Feed => Some(Self::context_from_illusts(&self.feeds.feed.illusts)),
+            Page::Search => match self.search.tab {
+                SearchTab::Illustrations => {
+                    Some(Self::context_from_illusts(&self.search.visible_illusts))
+                }
+                SearchTab::Users => {
+                    Self::context_from_artist_previews(&self.search.users, illust_id)
+                }
+            },
+            Page::Artist(_) => match self.artist.tab {
+                ArtistTab::Similar => {
+                    Self::context_from_artist_previews(&self.artist.similar, illust_id)
+                }
+                tab => self
+                    .artist
+                    .works_feed(tab)
+                    .map(|feed| Self::context_from_illusts(&feed.illusts)),
+            },
+            Page::IllustDetail(_) => {
+                if self.detail.related.iter().any(|i| i.id == illust_id) {
+                    Some(Self::context_from_illusts(&self.detail.related))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Opens an illustration from the currently active browse list, capturing that list
+    /// as the source for Previous / Current / Next navigation with zero extra API calls.
+    pub(in crate::ui) fn open_illust_from_active_list(
+        &mut self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(list) = self.capture_detail_context_for_active_page(illust_id)
+            && list.iter().any(|item| item.id == illust_id)
+        {
+            self.detail.context_list = list;
+        } else if !self
+            .detail
+            .context_list
+            .iter()
+            .any(|item| item.id == illust_id)
+        {
+            self.detail.context_list = Arc::from([]);
+        }
+        self.navigate_to(Page::IllustDetail(illust_id), cx);
+    }
+
+    /// Steps to a Previous / Next neighbor while keeping the existing source context list.
+    pub(super) fn open_neighbor_illust(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+        self.navigate_to(Page::IllustDetail(illust_id), cx);
+    }
+
     pub(in crate::ui) fn load_illust_detail(&mut self, illust_id: i64, cx: &mut Context<Self>) {
         if self.detail.illust_id == Some(illust_id)
             && (self.detail.illust.is_some() || self.detail.detail_status.is_loading())
@@ -224,7 +378,7 @@ impl WorkspaceView {
         self.detail.illust_id = Some(illust_id);
         self.detail.illust = None;
         self.detail.page_urls = Arc::from([]);
-        self.detail.neighbors = ArtistNeighbors::default();
+        self.detail.neighbors = select_list_neighbors(&self.detail.context_list, illust_id);
         self.detail.comments = Arc::from([]);
         self.detail.comments_next_url = None;
         self.detail.comments_status = LoadStatus::Loading;
@@ -259,18 +413,9 @@ impl WorkspaceView {
                 this.detail.detail_status = LoadStatus::Idle;
                 match result {
                     Ok(illust) => {
-                        let artist_id = illust.user.id;
-                        let work_type = if illust.illust_type == "manga" {
-                            UserWorkType::Manga
-                        } else {
-                            UserWorkType::Illust
-                        };
                         this.detail.page_urls = Arc::from(extract_illust_page_urls(&illust));
                         this.detail.illust = Some(illust);
                         this.detail.error = None;
-                        this.load_detail_artist_neighbors(
-                            artist_id, illust_id, work_type, generation, cx,
-                        );
                     }
                     Err(error) if error.requires_reauth() => {
                         this.request_reconnect(error.to_string(), cx);
@@ -299,73 +444,6 @@ impl WorkspaceView {
             false,
             cx,
         );
-    }
-
-    fn load_detail_artist_neighbors(
-        &mut self,
-        artist_id: i64,
-        current_id: i64,
-        work_type: UserWorkType,
-        generation: Generation,
-        cx: &Context<Self>,
-    ) {
-        const MAX_NEIGHBOR_PAGES: usize = 5;
-
-        let Some(session) = self.auth.session.clone() else {
-            return;
-        };
-        let client = self.client.clone();
-        self.detail.works_task = Some(cx.spawn(async move |this, cx| {
-            let mut active_session = session;
-            let mut refreshed_session = None;
-            let mut collected: Vec<PixivIllust> = Vec::new();
-            let mut next_url: Option<String> = None;
-
-            for _ in 0..MAX_NEIGHBOR_PAGES {
-                let cursor = next_url.clone();
-                let (result, refreshed) =
-                    fetch_with_session_refresh(&client, active_session.clone(), |token| {
-                        let client = client.clone();
-                        let cursor = cursor.clone();
-                        async move {
-                            client
-                                .user_illusts_page(&token, artist_id, work_type, cursor.as_deref())
-                                .await
-                        }
-                    })
-                    .await;
-                if let Some(fresh) = refreshed {
-                    active_session = fresh.clone();
-                    refreshed_session = Some(fresh);
-                }
-                let Ok(page) = result else {
-                    break;
-                };
-                collected.extend(page.illusts);
-                next_url = page.next_url.filter(|u| !u.trim().is_empty());
-
-                if let Some(pos) = collected.iter().position(|w| w.id == current_id)
-                    && (pos.saturating_add(1) < collected.len() || next_url.is_none())
-                {
-                    break;
-                }
-                if next_url.is_none() {
-                    break;
-                }
-            }
-
-            let neighbors = select_artist_neighbors(&collected, current_id);
-            let _ = this.update(cx, |this, cx| {
-                if let Some(fresh) = refreshed_session {
-                    this.persist_refreshed_session(fresh);
-                }
-                if this.detail.generation != generation {
-                    return;
-                }
-                this.detail.neighbors = neighbors;
-                cx.notify();
-            });
-        }));
     }
 
     pub(super) fn load_more_detail_comments(&mut self, cx: &mut Context<Self>) {
@@ -530,8 +608,46 @@ impl WorkspaceView {
 
 #[cfg(test)]
 mod tests {
-    use super::{DetailRightPaneMode, IllustDetailState};
+    use super::{ContextIllustItem, DetailRightPaneMode, IllustDetailState, select_list_neighbors};
     use crate::pixiv::{BookmarkPage, CommentsPage, IllustComment, PixivIllust, PixivUser};
+
+    #[test]
+    fn selects_list_neighbors_across_boundaries() {
+        let items = vec![
+            ContextIllustItem {
+                id: 100,
+                thumb_url: "https://i.pximg.net/100.jpg".to_owned(),
+            },
+            ContextIllustItem {
+                id: 200,
+                thumb_url: "https://i.pximg.net/200.jpg".to_owned(),
+            },
+            ContextIllustItem {
+                id: 300,
+                thumb_url: "https://i.pximg.net/300.jpg".to_owned(),
+            },
+        ];
+
+        let first = select_list_neighbors(&items, 100);
+        assert!(first.previous.is_none());
+        assert_eq!(first.current.map(|i| i.id), Some(100));
+        assert_eq!(first.next.map(|i| i.id), Some(200));
+
+        let mid = select_list_neighbors(&items, 200);
+        assert_eq!(mid.previous.map(|i| i.id), Some(100));
+        assert_eq!(mid.current.map(|i| i.id), Some(200));
+        assert_eq!(mid.next.map(|i| i.id), Some(300));
+
+        let last = select_list_neighbors(&items, 300);
+        assert_eq!(last.previous.map(|i| i.id), Some(200));
+        assert_eq!(last.current.map(|i| i.id), Some(300));
+        assert!(last.next.is_none());
+
+        let missing = select_list_neighbors(&items, 999);
+        assert!(missing.previous.is_none());
+        assert!(missing.current.is_none());
+        assert!(missing.next.is_none());
+    }
 
     fn sample_illust(id: i64) -> PixivIllust {
         PixivIllust {

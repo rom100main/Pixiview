@@ -48,14 +48,6 @@ pub struct CommentsPage {
     pub next_url: Option<String>,
 }
 
-/// Immediate `(previous, current, next)` neighbors of an illustration in its artist's feed.
-#[derive(Clone, Debug, Default)]
-pub struct ArtistNeighbors {
-    pub previous: Option<PixivIllust>,
-    pub current: Option<PixivIllust>,
-    pub next: Option<PixivIllust>,
-}
-
 /// Extracts ordered full-quality display image URLs (`original`, falling back to `large`,
 /// then `medium`) for single-page and multi-page illustrations, matching `PixEz`'s original quality.
 #[must_use]
@@ -104,23 +96,6 @@ pub fn extract_illust_page_urls(illust: &PixivIllust) -> Vec<String> {
                 .then_some(&illust.image_urls.square_medium)
         });
     single.map_or_default(|u| vec![u.to_owned()])
-}
-
-/// Selects the immediate `(previous, current, next)` works around `current_id` in an artist's
-/// chronological work list.
-#[must_use]
-pub fn select_artist_neighbors(works: &[PixivIllust], current_id: i64) -> ArtistNeighbors {
-    let Some(pos) = works.iter().position(|w| w.id == current_id) else {
-        return ArtistNeighbors::default();
-    };
-    let previous = pos.checked_sub(1).and_then(|ix| works.get(ix)).cloned();
-    let current = works.get(pos).cloned();
-    let next = pos.checked_add(1).and_then(|ix| works.get(ix)).cloned();
-    ArtistNeighbors {
-        previous,
-        current,
-        next,
-    }
 }
 
 /// Extracts Pixiv's web CSRF token (`"token":"..."`) embedded in `www.pixiv.net` HTML pages.
@@ -271,9 +246,7 @@ impl PixivClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CommentsPage, extract_csrf_token, extract_illust_page_urls, select_artist_neighbors,
-    };
+    use super::{CommentsPage, extract_csrf_token, extract_illust_page_urls};
     use crate::pixiv::{PixivIllust, PixivImageUrls, PixivMetaSinglePage, PixivUser};
 
     fn make_illust(id: i64, page_count: i64, meta_pages: Vec<serde_json::Value>) -> PixivIllust {
@@ -338,35 +311,6 @@ mod tests {
                 "https://i.pximg.net/p2m.jpg".to_owned(),
             ]
         );
-    }
-
-    #[test]
-    fn selects_artist_neighbors_across_boundaries() {
-        let works = vec![
-            make_illust(100, 1, Vec::new()),
-            make_illust(200, 1, Vec::new()),
-            make_illust(300, 1, Vec::new()),
-        ];
-
-        let first = select_artist_neighbors(&works, 100);
-        assert!(first.previous.is_none());
-        assert_eq!(first.current.map(|i| i.id), Some(100));
-        assert_eq!(first.next.map(|i| i.id), Some(200));
-
-        let mid = select_artist_neighbors(&works, 200);
-        assert_eq!(mid.previous.map(|i| i.id), Some(100));
-        assert_eq!(mid.current.map(|i| i.id), Some(200));
-        assert_eq!(mid.next.map(|i| i.id), Some(300));
-
-        let last = select_artist_neighbors(&works, 300);
-        assert_eq!(last.previous.map(|i| i.id), Some(200));
-        assert_eq!(last.current.map(|i| i.id), Some(300));
-        assert!(last.next.is_none());
-
-        let missing = select_artist_neighbors(&works, 999);
-        assert!(missing.previous.is_none());
-        assert!(missing.current.is_none());
-        assert!(missing.next.is_none());
     }
 
     #[test]

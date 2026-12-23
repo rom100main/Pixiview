@@ -19,7 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, black, div, img, list, px, rems,
 };
 
-use super::{DetailRightPaneMode, LikeStatus};
+use super::{ContextIllustItem, DetailRightPaneMode, LikeStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
@@ -28,6 +28,7 @@ use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::navigation::Page;
 
 pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
+const NEIGHBOR_TILE_PX: f32 = 104.0;
 const RELATED_TILE_PX: f32 = 156.0;
 
 pub(super) fn format_short_date(raw: &str) -> &str {
@@ -358,28 +359,24 @@ impl WorkspaceView {
 
     fn render_neighbor_slot(
         slot_id: &'static str,
-        work: Option<&PixivIllust>,
+        work: Option<&ContextIllustItem>,
         is_current: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(item) = work else {
-            return div().flex_1().min_w_0().into_any_element();
+            return div()
+                .size(px(NEIGHBOR_TILE_PX))
+                .flex_shrink_0()
+                .into_any_element();
         };
         let target_id = item.id;
         let radius = cx.theme().radius;
-        let thumb = if item.image_urls.square_medium.is_empty() {
-            item.image_urls.medium.clone()
-        } else {
-            item.image_urls.square_medium.clone()
-        };
 
         let mut tile = div()
             .id(SharedString::from(format!(
                 "neighbor-{slot_id}-{target_id}"
             )))
-            .flex_1()
-            .min_w_0()
-            .h(px(96.))
+            .size(px(NEIGHBOR_TILE_PX))
             .flex_shrink_0()
             .relative()
             .rounded(radius)
@@ -392,7 +389,7 @@ impl WorkspaceView {
                 cx.theme().border
             })
             .child(
-                img(SharedString::from(thumb))
+                img(SharedString::from(item.thumb_url.clone()))
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -406,52 +403,43 @@ impl WorkspaceView {
             tile = tile
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate_to(Page::IllustDetail(target_id), cx);
+                    this.open_neighbor_illust(target_id, cx);
                 }));
         }
         tile.into_any_element()
     }
 
-    fn render_artist_neighbors_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_neighbors_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let n = &self.detail.neighbors;
-        if n.previous.is_none() && n.current.is_none() && n.next.is_none() {
+        if n.previous.is_none() && n.next.is_none() {
             return None;
         }
         Some(
-            v_flex()
+            h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("More from this artist"),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(Self::render_neighbor_slot(
-                            "prev",
-                            n.previous.as_ref(),
-                            false,
-                            cx,
-                        ))
-                        .child(Self::render_neighbor_slot(
-                            "current",
-                            n.current.as_ref(),
-                            true,
-                            cx,
-                        ))
-                        .child(Self::render_neighbor_slot(
-                            "next",
-                            n.next.as_ref(),
-                            false,
-                            cx,
-                        )),
-                )
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .gap_2()
+                .child(Self::render_neighbor_slot(
+                    "prev",
+                    n.previous.as_ref(),
+                    false,
+                    cx,
+                ))
+                .child(Self::render_neighbor_slot(
+                    "current",
+                    n.current.as_ref(),
+                    true,
+                    cx,
+                ))
+                .child(Self::render_neighbor_slot(
+                    "next",
+                    n.next.as_ref(),
+                    false,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -582,7 +570,7 @@ impl WorkspaceView {
         }
 
         col = col.child(self.render_detail_artist_row(illust, cx));
-        if let Some(strip) = self.render_artist_neighbors_strip(cx) {
+        if let Some(strip) = self.render_neighbors_strip(cx) {
             col = col.child(strip);
         }
         col = col

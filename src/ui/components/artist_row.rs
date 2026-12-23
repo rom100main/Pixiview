@@ -190,7 +190,7 @@ pub fn render_artist_row(
                 .bg(cx.theme().muted)
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate_to(Page::IllustDetail(illust_id), cx);
+                    this.open_illust_from_active_list(illust_id, cx);
                 }))
                 .child(
                     h_flex()

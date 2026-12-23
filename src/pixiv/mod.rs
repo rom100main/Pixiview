@@ -13,9 +13,7 @@ mod types;
 pub use artist::{FollowState, UserDetail, UserWorkType, extract_artist_social_links};
 pub use client::PixivClient;
 pub use feeds::{FollowRestrict, RankingMode};
-pub use illust::{
-    ArtistNeighbors, CommentsPage, IllustComment, extract_illust_page_urls, select_artist_neighbors,
-};
+pub use illust::{CommentsPage, IllustComment, extract_illust_page_urls};
 pub use image_http::PixivHttpClient;
 pub use runtime::{run_blocking_init, run_on_tokio, sleep_abortable};
 pub use search::{
