@@ -23,9 +23,9 @@ use gpui_kit::{
     Styled, Window, div, px, rems, transparent_black, uniform_list,
 };
 
+use super::autocomplete::AUTOCOMPLETE_MAX_VISIBLE;
 use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
-use super::pages::search::AUTOCOMPLETE_MAX_VISIBLE;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
 
@@ -342,9 +342,9 @@ impl WorkspaceView {
         match &self.nav.page {
             Page::Bookmarks => self.bookmarks.clone().into_any_element(),
             Page::Home | Page::Rankings | Page::Feed => self.feeds.clone().into_any_element(),
-            Page::Search => self.render_search_page(cx),
+            Page::Search => self.search.clone().into_any_element(),
             Page::IllustDetail(_) => self.render_illust_detail_page(cx),
-            Page::Artist(_) => self.render_artist_profile_page(cx),
+            Page::Artist(_) => self.artist.clone().into_any_element(),
         }
     }
 
@@ -482,7 +482,7 @@ impl WorkspaceView {
     }
 
     fn render_autocomplete_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.search.autocomplete.open || self.search.autocomplete.items.is_empty() {
+        if !self.autocomplete.open || self.autocomplete.items.is_empty() {
             return None;
         }
 
@@ -524,7 +524,6 @@ impl WorkspaceView {
             );
 
         for (ix, tag) in self
-            .search
             .autocomplete
             .items
             .iter()
@@ -532,7 +531,7 @@ impl WorkspaceView {
             .enumerate()
         {
             let name = tag.name.clone();
-            let is_selected = self.search.autocomplete.index == Some(ix);
+            let is_selected = self.autocomplete.index == Some(ix);
             let translated = tag
                 .translated_name
                 .as_deref()
@@ -563,9 +562,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_search_lists(window);
         self.sync_detail_lists(window);
-        self.sync_artist_lists(window);
         let root = v_flex()
             .id("pixiview-workspace")
             .key_context(self.workspace_key_context(cx))

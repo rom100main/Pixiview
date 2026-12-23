@@ -6,10 +6,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
+use super::SearchView;
 use crate::pixiv::{
     PopularityTag, SearchAgeRating, SearchDateRange, SearchSort, SearchTarget, SearchWorkType,
 };
-use crate::ui::WorkspaceView;
 
 /// Interactive GPUI form controls bound to the Search Illustrations filter bar.
 pub struct SearchControls {
@@ -24,9 +24,9 @@ pub struct SearchControls {
 }
 
 impl SearchControls {
-    pub fn new(window: &mut Window, cx: &mut Context<WorkspaceView>) -> (Self, Vec<Subscription>) {
+    pub fn new(window: &mut Window, cx: &mut Context<SearchView>) -> (Self, Vec<Subscription>) {
         let mk_select =
-            |labels: Vec<&'static str>, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+            |labels: Vec<&'static str>, window: &mut Window, cx: &mut Context<SearchView>| {
                 cx.new(|cx| SelectState::new(labels, Some(IndexPath::default()), window, cx))
             };
 
@@ -67,41 +67,33 @@ impl SearchControls {
             cx.new(|cx| InputState::new(window, cx).placeholder("End YYYY-MM-DD"));
 
         let subs = vec![
-            cx.subscribe_in(
-                &target_select,
-                window,
-                WorkspaceView::on_search_target_select,
-            ),
+            cx.subscribe_in(&target_select, window, SearchView::on_search_target_select),
             cx.subscribe_in(
                 &work_type_select,
                 window,
-                WorkspaceView::on_search_work_type_select,
+                SearchView::on_search_work_type_select,
             ),
             cx.subscribe_in(
                 &date_range_select,
                 window,
-                WorkspaceView::on_search_date_range_select,
+                SearchView::on_search_date_range_select,
             ),
-            cx.subscribe_in(
-                &rating_select,
-                window,
-                WorkspaceView::on_search_rating_select,
-            ),
+            cx.subscribe_in(&rating_select, window, SearchView::on_search_rating_select),
             cx.subscribe_in(
                 &popularity_select,
                 window,
-                WorkspaceView::on_search_popularity_select,
+                SearchView::on_search_popularity_select,
             ),
-            cx.subscribe_in(&sort_select, window, WorkspaceView::on_search_sort_select),
+            cx.subscribe_in(&sort_select, window, SearchView::on_search_sort_select),
             cx.subscribe_in(
                 &custom_start_input,
                 window,
-                WorkspaceView::on_search_custom_date_input,
+                SearchView::on_search_custom_date_input,
             ),
             cx.subscribe_in(
                 &custom_end_input,
                 window,
-                WorkspaceView::on_search_custom_date_input,
+                SearchView::on_search_custom_date_input,
             ),
         ];
 
@@ -121,7 +113,7 @@ impl SearchControls {
     }
 }
 
-impl WorkspaceView {
+impl SearchView {
     fn on_search_target_select(
         &mut self,
         _select: &Entity<SelectState<Vec<&'static str>>>,
@@ -133,9 +125,9 @@ impl WorkspaceView {
             return;
         };
         if let Some(&target) = SearchTarget::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.target != target
+            && self.state.query.target != target
         {
-            self.search.query.target = target;
+            self.state.query.target = target;
             self.run_search_illusts(false, cx);
         }
     }
@@ -151,10 +143,10 @@ impl WorkspaceView {
             return;
         };
         if let Some(&work_type) = SearchWorkType::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.work_type != work_type
+            && self.state.query.work_type != work_type
         {
-            self.search.query.work_type = work_type;
-            self.search.recompute_visible_illusts();
+            self.state.query.work_type = work_type;
+            self.state.recompute_visible_illusts();
             cx.notify();
         }
     }
@@ -170,9 +162,9 @@ impl WorkspaceView {
             return;
         };
         if let Some(&range) = SearchDateRange::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.date_range != range
+            && self.state.query.date_range != range
         {
-            self.search.query.date_range = range;
+            self.state.query.date_range = range;
             if range == SearchDateRange::Custom {
                 cx.notify();
             } else {
@@ -192,15 +184,15 @@ impl WorkspaceView {
             return;
         };
         if let Some(&rating) = SearchAgeRating::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.rating != rating
+            && self.state.query.rating != rating
         {
             let needs_refetch =
-                rating == SearchAgeRating::R18 || self.search.query.rating == SearchAgeRating::R18;
-            self.search.query.rating = rating;
+                rating == SearchAgeRating::R18 || self.state.query.rating == SearchAgeRating::R18;
+            self.state.query.rating = rating;
             if needs_refetch {
                 self.run_search_illusts(false, cx);
             } else {
-                self.search.recompute_visible_illusts();
+                self.state.recompute_visible_illusts();
                 cx.notify();
             }
         }
@@ -217,9 +209,9 @@ impl WorkspaceView {
             return;
         };
         if let Some(&pop) = PopularityTag::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.popularity != pop
+            && self.state.query.popularity != pop
         {
-            self.search.query.popularity = pop;
+            self.state.query.popularity = pop;
             self.run_search_illusts(false, cx);
         }
     }
@@ -235,9 +227,9 @@ impl WorkspaceView {
             return;
         };
         if let Some(&sort) = SearchSort::ALL.iter().find(|v| v.label() == *label)
-            && self.search.query.sort != sort
+            && self.state.query.sort != sort
         {
-            self.search.query.sort = sort;
+            self.state.query.sort = sort;
             self.run_search_illusts(false, cx);
         }
     }
@@ -249,14 +241,14 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search.query.custom_start = self
-            .search_controls
+        self.state.query.custom_start = self
+            .controls
             .custom_start_input
             .read(cx)
             .value()
             .to_string();
-        self.search.query.custom_end = self
-            .search_controls
+        self.state.query.custom_end = self
+            .controls
             .custom_end_input
             .read(cx)
             .value()

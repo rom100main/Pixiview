@@ -16,24 +16,23 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage,
-    div, img, list, px, rems,
+    AnyElement, Context, IntoElement, ObjectFit, ParentElement, Render, SharedString, Styled,
+    StyledImage, Window, div, img, list, px, rems,
 };
 
 use std::collections::HashSet;
 
-use super::ArtistTab;
+use super::{ArtistProfileView, ArtistTab};
 use crate::pixiv::{SocialLink, UserDetail, extract_artist_social_links, social_url_dedup_key};
-use crate::ui::WorkspaceView;
+use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
-use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
 const ARTIST_BANNER_HEIGHT_PX: f32 = 164.0;
 
-impl WorkspaceView {
+impl ArtistProfileView {
     fn render_artist_banner(detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
         let banner_url = detail
             .profile
@@ -116,7 +115,7 @@ impl WorkspaceView {
     }
 
     fn render_artist_follow_controls(&self, cx: &Context<Self>) -> AnyElement {
-        let state = self.artist.follow_state;
+        let state = self.state.follow_state;
         let follow_btn = Button::new("artist-follow-public")
             .small()
             .icon(if state.is_followed() {
@@ -130,7 +129,7 @@ impl WorkspaceView {
                 "Follow"
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.click_artist_profile_follow(false, cx);
+                this.click_follow(false, cx);
             }));
         let follow_btn = if state.is_followed() {
             follow_btn.outline()
@@ -160,7 +159,7 @@ impl WorkspaceView {
             .label(vis_label)
             .tooltip(vis_tooltip)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.click_artist_profile_follow(true, cx);
+                this.click_follow(true, cx);
             }));
 
         h_flex()
@@ -234,7 +233,7 @@ impl WorkspaceView {
 
         for link in extract_artist_social_links(&detail.profile)
             .into_iter()
-            .chain(self.artist.web_socials.iter().cloned())
+            .chain(self.state.web_socials.iter().cloned())
         {
             if seen.insert(social_url_dedup_key(&link.url)) {
                 combined.push(link);
@@ -307,23 +306,23 @@ impl WorkspaceView {
     fn render_artist_tabs(&self, cx: &Context<Self>) -> AnyElement {
         let mut left_group = h_flex().items_center().gap_1p5();
         for &(tab, label) in ArtistTab::LEFT_TABS {
-            let active = self.artist.tab == tab;
+            let active = self.state.tab == tab;
             let btn = Button::new(SharedString::from(format!("artist-tab-{label}")))
                 .small()
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_artist_tab(tab, cx);
+                    this.set_tab(tab, cx);
                 }));
             left_group = left_group.child(if active { btn.primary() } else { btn.ghost() });
         }
 
-        let similar_active = self.artist.tab == ArtistTab::Similar;
+        let similar_active = self.state.tab == ArtistTab::Similar;
         let similar_btn = Button::new("artist-tab-similar")
             .small()
             .icon(IconName::UserRound)
             .label("Similar artist")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.set_artist_tab(ArtistTab::Similar, cx);
+                this.set_tab(ArtistTab::Similar, cx);
             }));
         let similar_btn = if similar_active {
             similar_btn.primary()
@@ -347,27 +346,27 @@ impl WorkspaceView {
     fn render_artist_header(&self, cx: &Context<Self>) -> AnyElement {
         let mut header = v_flex().w_full().px_4().pt_4().pb_3().gap_3();
 
-        if let Some(error) = self.artist.detail_req.error.as_deref() {
+        if let Some(error) = self.state.detail_req.error.as_deref() {
             header = header.child(Alert::error("artist-detail-err", error.to_owned()));
         }
 
-        if let Some(detail) = &self.artist.detail {
+        if let Some(detail) = &self.state.detail {
             header = header
                 .child(Self::render_artist_banner(detail, cx))
                 .child(self.render_artist_identity_row(detail, cx))
                 .child(self.render_artist_stats_and_links(detail, cx));
-        } else if self.artist.detail_req.is_loading() {
+        } else if self.state.detail_req.is_loading() {
             header = header.child(Self::render_artist_loading_header(cx));
         }
 
         header = header.child(self.render_artist_tabs(cx));
 
-        match self.artist.tab {
+        match self.state.tab {
             ArtistTab::Similar => {
-                if let Some(err) = self.artist.similar.error() {
+                if let Some(err) = self.state.similar.error() {
                     header = header.child(Alert::error("artist-sim-err", err.to_owned()));
                 }
-                if self.artist.similar.is_loading() && self.artist.similar.items.is_empty() {
+                if self.state.similar.is_loading() && self.state.similar.items.is_empty() {
                     header = header.child(
                         h_flex()
                             .w_full()
@@ -375,9 +374,9 @@ impl WorkspaceView {
                             .justify_center()
                             .child(Spinner::new().color(cx.theme().primary)),
                     );
-                } else if !self.artist.similar.is_loading()
-                    && self.artist.similar.items.is_empty()
-                    && self.artist.similar.error().is_none()
+                } else if !self.state.similar.is_loading()
+                    && self.state.similar.items.is_empty()
+                    && self.state.similar.error().is_none()
                 {
                     header = header.child(
                         Empty::new().p_6().header(
@@ -391,7 +390,7 @@ impl WorkspaceView {
                 }
             }
             tab => {
-                if let Some(feed) = self.artist.works_feed(tab) {
+                if let Some(feed) = self.state.works_feed(tab) {
                     if let Some(err) = feed.error() {
                         header = header.child(Alert::error("artist-tab-err", err.to_owned()));
                     }
@@ -431,7 +430,7 @@ impl WorkspaceView {
         row_index: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(feed) = self.artist.works_feed(tab) else {
+        let Some(feed) = self.state.works_feed(tab) else {
             return div().into_any_element();
         };
         let tile_px = feed.last_tile_px;
@@ -441,7 +440,7 @@ impl WorkspaceView {
         if row_index.saturating_add(2) >= total_rows && feed.has_next_page() && !feed.is_busy() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.load_artist_works_tab(tab, true, cx);
+                    this.load_works_tab(tab, true, cx);
                 });
             })
             .detach();
@@ -461,7 +460,7 @@ impl WorkspaceView {
                 let data = CardData::from_remote(illust);
                 let item_ix = start_idx.saturating_add(offset);
                 let opts = CardOptions {
-                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                    focused: self.focused_index == Some(item_ix),
                     ..CardOptions::ARTIST_WORK
                 };
                 row = row.child(render_illust_card(
@@ -494,23 +493,26 @@ impl WorkspaceView {
     }
 
     fn render_artist_similar_row(&self, sim_idx: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.artist.similar.items.len();
+        let total = self.state.similar.items.len();
         if sim_idx.saturating_add(3) >= total
-            && self.artist.similar.has_next_page()
-            && !self.artist.similar.is_busy()
+            && self.state.similar.has_next_page()
+            && !self.state.similar.is_busy()
         {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.load_artist_similar(true, cx);
+                    this.load_similar(true, cx);
                 });
             })
             .detach();
         }
-        let Some(preview) = self.artist.similar.items.get(sim_idx) else {
+        let Some(preview) = self.state.similar.items.get(sim_idx) else {
             return div().into_any_element();
         };
-        let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed, cx);
-        let focused = self.keyboard.is_focused(KeyboardRegion::Content, sim_idx);
+        let followed = self
+            .services
+            .read(cx)
+            .is_artist_followed(preview.user.id, preview.user.is_followed);
+        let focused = self.focused_index == Some(sim_idx);
         let is_last = sim_idx.saturating_add(1) == total;
         v_flex()
             .w_full()
@@ -518,12 +520,12 @@ impl WorkspaceView {
                 preview,
                 followed,
                 focused,
-                self.artist.similar.last_tile_px,
+                self.state.similar.last_tile_px,
                 "artist-sim",
                 Self::ARTIST_ROW_ACTIONS,
                 cx,
             ))
-            .when(is_last && self.artist.similar.is_loading_more(), |col| {
+            .when(is_last && self.state.similar.is_loading_more(), |col| {
                 col.child(
                     h_flex()
                         .w_full()
@@ -534,16 +536,19 @@ impl WorkspaceView {
             })
             .into_any_element()
     }
+}
 
-    pub fn render_artist_profile_page(&self, cx: &Context<Self>) -> AnyElement {
-        let tab = self.artist.tab;
+impl Render for ArtistProfileView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.state.sync_lists(central_available_width(window));
+        let tab = self.state.tab;
         if tab == ArtistTab::Similar {
-            let scroll = self.artist.similar.scroll.clone();
+            let scroll = self.state.similar.scroll.clone();
             return div()
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .w_full()
+                .size_full()
                 .child(
                     list(
                         scroll.clone(),
@@ -560,7 +565,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        let Some(feed) = self.artist.works_feed(tab) else {
+        let Some(feed) = self.state.works_feed(tab) else {
             return div().into_any_element();
         };
         let scroll = feed.scroll.clone();
@@ -568,7 +573,7 @@ impl WorkspaceView {
             .relative()
             .flex_1()
             .min_h_0()
-            .w_full()
+            .size_full()
             .child(
                 list(
                     scroll.clone(),

@@ -12,14 +12,12 @@ use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 use self::lightbox::LightboxState;
 use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
-    BookmarkPage, CommentsPage, IllustComment, PixivIllust, UserPreview, extract_illust_page_urls,
+    BookmarkPage, CommentsPage, IllustComment, PixivIllust, extract_illust_page_urls,
     save_pixiv_images_to_downloads,
 };
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
 use crate::ui::components::remote_feed::{FeedKind, fetch_with_session_refresh};
 use crate::ui::navigation::Page;
-use crate::ui::pages::artist_profile::ArtistTab;
-use crate::ui::pages::search::SearchTab;
 use crate::ui::projection::sync_list_rows;
 use crate::ui::{Generation, WorkspaceView};
 
@@ -258,16 +256,6 @@ impl WorkspaceView {
         )
     }
 
-    fn context_from_artist_previews(
-        previews: &[UserPreview],
-        illust_id: i64,
-    ) -> Option<Arc<[ContextIllustItem]>> {
-        previews
-            .iter()
-            .find(|p| p.illusts.iter().any(|i| i.id == illust_id))
-            .map(|p| Self::context_from_illusts(&p.illusts))
-    }
-
     fn capture_detail_context_for_active_page(
         &self,
         illust_id: i64,
@@ -278,33 +266,8 @@ impl WorkspaceView {
             Page::Home => Some(self.feeds.read(cx).context_list(FeedKind::Home)),
             Page::Rankings => Some(self.feeds.read(cx).context_list(FeedKind::Rankings)),
             Page::Feed => Some(self.feeds.read(cx).context_list(FeedKind::Feed)),
-            Page::Search => match self.search.tab {
-                SearchTab::Illustrations => {
-                    if self.search.query.word.trim().is_empty() {
-                        let trending_illusts: Vec<PixivIllust> = self
-                            .search
-                            .trending
-                            .iter()
-                            .map(|trend| trend.illust.clone())
-                            .collect();
-                        Some(Self::context_from_illusts(&trending_illusts))
-                    } else {
-                        Some(Self::context_from_illusts(&self.search.illusts.items))
-                    }
-                }
-                SearchTab::Users => {
-                    Self::context_from_artist_previews(&self.search.users.items, illust_id)
-                }
-            },
-            Page::Artist(_) => match self.artist.tab {
-                ArtistTab::Similar => {
-                    Self::context_from_artist_previews(&self.artist.similar.items, illust_id)
-                }
-                tab => self
-                    .artist
-                    .works_feed(tab)
-                    .map(|feed| Self::context_from_illusts(&feed.items)),
-            },
+            Page::Search => self.search.read(cx).context_list_for(illust_id),
+            Page::Artist(_) => self.artist.read(cx).context_list_for(illust_id),
             Page::IllustDetail(_) => {
                 if self.detail.related.items.iter().any(|i| i.id == illust_id) {
                     Some(Self::context_from_illusts(&self.detail.related.items))

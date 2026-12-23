@@ -1,16 +1,23 @@
-//! Artist Profile page state, parallel detail/follow/tab loaders, and public/private follow actions.
+//! Artist Profile page GPUI entity: parallel detail/follow/tab loaders and public/private follow actions.
 mod view;
 
 use std::sync::Arc;
 
-use gpui_kit::{Context, Task, Window};
+use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
 
 use crate::pixiv::{
-    BookmarkRestrict, FollowState, SocialLink, UserDetail, UserPreview, UserWorkType,
+    BookmarkRestrict, FollowState, PixivIllust, SocialLink, UserDetail, UserPreview, UserWorkType,
 };
-use crate::ui::WorkspaceView;
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
+use crate::ui::components::artist_row::ArtistRowActions;
+use crate::ui::components::illust_card::CardActions;
 use crate::ui::components::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
+use crate::ui::events::{AppEvent, NavEvent};
+use crate::ui::keyboard::ContentLayout;
+use crate::ui::navigation::Page;
+use crate::ui::pages::illust_detail::ContextIllustItem;
+use crate::ui::projection::GRID_COLUMNS;
+use crate::ui::services::AppServices;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArtistTab {
@@ -105,68 +112,295 @@ impl ArtistProfileState {
     }
 }
 
-impl WorkspaceView {
-    pub(in crate::ui) fn sync_artist_lists(&mut self, window: &Window) {
-        let width = Self::central_available_width(window);
-        self.artist.sync_lists(width);
+/// Standalone GPUI entity managing an artist's profile, tabs, works, and similar artists.
+pub struct ArtistProfileView {
+    pub(super) services: Entity<AppServices>,
+    pub(super) state: ArtistProfileState,
+    pub(super) focused_index: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<NavEvent> for ArtistProfileView {}
+
+impl ArtistProfileView {
+    pub(super) const CARD_ACTIONS: CardActions<Self> = CardActions {
+        open_illust: |this, illust_id, _, cx| {
+            let context = this.context_list_for(illust_id);
+            cx.emit(NavEvent::OpenPage {
+                page: Page::IllustDetail(illust_id),
+                detail_context: context,
+            });
+        },
+        open_artist: |_, artist_id, _, cx| {
+            cx.emit(NavEvent::OpenPage {
+                page: Page::Artist(artist_id),
+                detail_context: None,
+            });
+        },
+        favorite: |this, illust_id, _, cx| {
+            let cached = this.find_cached_illust(illust_id);
+            let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
+            if add_if_unbookmarked {
+                this.set_bookmarked_flag(illust_id, true);
+                cx.notify();
+            }
+            cx.emit(NavEvent::OpenBookmarkEditor {
+                illust_id,
+                cached: cached.map(Box::new),
+                add_if_unbookmarked,
+            });
+        },
+        edit: |this, illust_id, _, cx| {
+            let cached = this.find_cached_illust(illust_id);
+            cx.emit(NavEvent::OpenBookmarkEditor {
+                illust_id,
+                cached: cached.map(Box::new),
+                add_if_unbookmarked: false,
+            });
+        },
+    };
+
+    pub(super) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions {
+        open_artist: |_, artist_id, _, cx| {
+            cx.emit(NavEvent::OpenPage {
+                page: Page::Artist(artist_id),
+                detail_context: None,
+            });
+        },
+        open_illust: |this, illust_id, _, cx| {
+            let context = this.context_list_for(illust_id);
+            cx.emit(NavEvent::OpenPage {
+                page: Page::IllustDetail(illust_id),
+                detail_context: context,
+            });
+        },
+        toggle_follow: |this, user, follow, restrict, _, cx| {
+            this.services.update(cx, |services, cx| {
+                services.toggle_follow_artist(
+                    user.id,
+                    user.name,
+                    user.account,
+                    user.profile_image_urls.medium,
+                    follow,
+                    restrict,
+                    cx,
+                );
+            });
+        },
+    };
+
+    #[must_use]
+    pub fn new(services: Entity<AppServices>, cx: &mut Context<Self>) -> Self {
+        let services_sub = cx.subscribe(&services, Self::on_app_event);
+        Self {
+            services,
+            state: ArtistProfileState::default(),
+            focused_index: None,
+            _subscriptions: vec![services_sub],
+        }
     }
 
-    pub(in crate::ui) fn load_artist_profile(&mut self, artist_id: i64, cx: &mut Context<Self>) {
-        if self.artist.artist_id == Some(artist_id)
-            && (self.artist.detail.is_some() || self.artist.detail_req.is_loading())
+    fn on_app_event(
+        &mut self,
+        _services: Entity<AppServices>,
+        event: &AppEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AppEvent::SessionSignedOut => {
+                self.state.clear();
+                self.focused_index = None;
+                cx.notify();
+            }
+            AppEvent::BookmarkMutated {
+                illust_id,
+                bookmarked,
+            } if self.set_bookmarked_flag(*illust_id, *bookmarked) => {
+                cx.notify();
+            }
+            AppEvent::ArtistFollowMutated | AppEvent::IndexReloaded => {
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) -> bool {
+        let a = self
+            .state
+            .illusts
+            .set_bookmarked_flag(illust_id, bookmarked);
+        let b = self.state.manga.set_bookmarked_flag(illust_id, bookmarked);
+        let c = self
+            .state
+            .bookmarks
+            .set_bookmarked_flag(illust_id, bookmarked);
+        a || b || c
+    }
+
+    pub fn set_focused_index(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.focused_index != index {
+            self.focused_index = index;
+            cx.notify();
+        }
+    }
+
+    pub fn reveal_index(&self, index: usize) {
+        match self.state.tab {
+            ArtistTab::Similar => {
+                self.state
+                    .similar
+                    .scroll
+                    .scroll_to_reveal_item(index.saturating_add(1));
+            }
+            tab => {
+                if let Some(feed) = self.state.works_feed(tab) {
+                    let row = index / GRID_COLUMNS;
+                    feed.scroll.scroll_to_reveal_item(row.saturating_add(1));
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn tab(&self) -> ArtistTab {
+        self.state.tab
+    }
+
+    #[must_use]
+    pub fn content_layout(&self) -> ContentLayout {
+        match self.state.tab {
+            ArtistTab::Similar => ContentLayout::List {
+                count: self.state.similar.items.len(),
+            },
+            tab => ContentLayout::Grid {
+                count: self
+                    .state
+                    .works_feed(tab)
+                    .map_or(0, |feed| feed.items.len()),
+                columns: GRID_COLUMNS,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn illust_at(&self, index: usize) -> Option<&PixivIllust> {
+        self.state
+            .works_feed(self.state.tab)
+            .and_then(|feed| feed.items.get(index))
+    }
+
+    #[must_use]
+    pub fn similar_user_at(&self, index: usize) -> Option<&UserPreview> {
+        self.state.similar.items.get(index)
+    }
+
+    #[must_use]
+    pub fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        for slice in [
+            &self.state.illusts.items,
+            &self.state.manga.items,
+            &self.state.bookmarks.items,
+        ] {
+            if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
+                return Some(found.clone());
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn context_list_for(&self, illust_id: i64) -> Option<Arc<[ContextIllustItem]>> {
+        match self.state.tab {
+            ArtistTab::Similar => self
+                .state
+                .similar
+                .items
+                .iter()
+                .find(|p| p.illusts.iter().any(|i| i.id == illust_id))
+                .map(|p| {
+                    Arc::from(
+                        p.illusts
+                            .iter()
+                            .map(ContextIllustItem::from_remote)
+                            .collect::<Vec<_>>(),
+                    )
+                }),
+            tab => self.state.works_feed(tab).map(|feed| {
+                Arc::from(
+                    feed.items
+                        .iter()
+                        .map(ContextIllustItem::from_remote)
+                        .collect::<Vec<_>>(),
+                )
+            }),
+        }
+    }
+
+    pub fn load_artist(&mut self, artist_id: i64, cx: &mut Context<Self>) {
+        if self.state.artist_id == Some(artist_id)
+            && (self.state.detail.is_some() || self.state.detail_req.is_loading())
         {
             return;
         }
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone())
         };
 
-        self.artist.clear();
-        self.artist.artist_id = Some(artist_id);
-        let generation = self.artist.detail_req.begin();
-        let client = self.client(cx);
+        self.state.clear();
+        self.state.artist_id = Some(artist_id);
+        let generation = self.state.detail_req.begin();
         let session_follow = session.clone();
         let php_session_id = session.php_session_id.clone();
         cx.notify();
 
-        self.artist.detail_req.task = Some(cx.spawn(async move |this, cx| {
-            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
-                let client = client.clone();
-                async move { client.user_detail(&token, artist_id).await }
-            })
-            .await;
+        let client_detail = client.clone();
+        self.state.detail_req.task = Some(cx.spawn(async move |this, cx| {
+            let (result, refreshed) =
+                fetch_with_session_refresh(&client_detail, session, |token| {
+                    let client = client_detail.clone();
+                    async move { client.user_detail(&token, artist_id).await }
+                })
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.artist.detail_req.is_current(generation) {
+                if !this.state.detail_req.is_current(generation) {
                     return;
                 }
                 match result {
                     Ok(detail) => {
-                        if this.artist.follow_state == FollowState::NotFollowed
+                        if this.state.follow_state == FollowState::NotFollowed
                             && detail.user.is_followed
                         {
-                            this.artist.follow_state = FollowState::Public;
+                            this.state.follow_state = FollowState::Public;
                         }
-                        this.artist.detail = Some(detail);
-                        this.artist.detail_req.finish_ok();
+                        this.state.detail = Some(detail);
+                        this.state.detail_req.finish_ok();
                     }
                     Err(error) if error.requires_reauth() => {
-                        this.artist.detail_req.finish_ok();
-                        this.request_reconnect(error.to_string(), cx);
+                        this.state.detail_req.finish_ok();
+                        let msg = error.to_string();
+                        this.services
+                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
                     }
                     Err(error) => {
-                        this.artist.detail_req.finish_err(error.to_string());
+                        this.state.detail_req.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
             });
         }));
 
-        let client_follow = self.client(cx);
-        self.artist.follow_task = Some(cx.spawn(async move |this, cx| {
+        let client_follow = client.clone();
+        self.state.follow_task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) =
                 fetch_with_session_refresh(&client_follow, session_follow, |token| {
                     let client = client_follow.clone();
@@ -176,13 +410,14 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.artist.detail_req.is_current(generation) {
+                if !this.state.detail_req.is_current(generation) {
                     return;
                 }
                 if let Ok(state) = result {
-                    this.artist.follow_state = state;
+                    this.state.follow_state = state;
                     this.services.update(cx, |services, cx| {
                         services.set_artist_followed_override(artist_id, state.is_followed(), cx);
                     });
@@ -191,65 +426,67 @@ impl WorkspaceView {
             });
         }));
 
-        let client_socials = self.client(cx);
-        self.artist.web_socials_task = Some(cx.spawn(async move |this, cx| {
-            let result = client_socials
+        self.state.web_socials_task = Some(cx.spawn(async move |this, cx| {
+            let result = client
                 .user_web_social_links(php_session_id.as_ref(), artist_id)
                 .await;
             if let Ok(links) = result
                 && !links.is_empty()
             {
                 let _ = this.update(cx, |this, cx| {
-                    if !this.artist.detail_req.is_current(generation) {
+                    if !this.state.detail_req.is_current(generation) {
                         return;
                     }
-                    this.artist.web_socials = Arc::from(links);
+                    this.state.web_socials = Arc::from(links);
                     cx.notify();
                 });
             }
         }));
 
-        self.load_artist_works_tab(ArtistTab::Illustrations, false, cx);
+        self.load_works_tab(ArtistTab::Illustrations, false, cx);
     }
 
-    pub(in crate::ui) fn set_artist_tab(&mut self, tab: ArtistTab, cx: &mut Context<Self>) {
-        if self.artist.tab == tab {
+    pub fn set_tab(&mut self, tab: ArtistTab, cx: &mut Context<Self>) {
+        if self.state.tab == tab {
             return;
         }
-        self.artist.tab = tab;
+        self.state.tab = tab;
         match tab {
             ArtistTab::Similar => {
-                if !self.artist.similar.loaded_once && !self.artist.similar.is_busy() {
-                    self.load_artist_similar(false, cx);
+                if !self.state.similar.loaded_once && !self.state.similar.is_busy() {
+                    self.load_similar(false, cx);
                 }
             }
             ArtistTab::Illustrations | ArtistTab::Manga | ArtistTab::Bookmarks => {
                 let needs_load = self
-                    .artist
+                    .state
                     .works_feed(tab)
                     .is_some_and(|f| !f.loaded_once && !f.is_loading());
                 if needs_load {
-                    self.load_artist_works_tab(tab, false, cx);
+                    self.load_works_tab(tab, false, cx);
                 }
             }
         }
         cx.notify();
     }
 
-    pub(super) fn load_artist_works_tab(
+    pub(super) fn load_works_tab(
         &mut self,
         tab: ArtistTab,
         load_more: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(artist_id) = self.artist.artist_id else {
+        let Some(artist_id) = self.state.artist_id else {
             return;
         };
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone())
         };
-        let client = self.client(cx);
-        let Some(feed) = self.artist.works_feed_mut(tab) else {
+        let Some(feed) = self.state.works_feed_mut(tab) else {
             return;
         };
 
@@ -308,9 +545,10 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                let Some(feed) = this.artist.works_feed_mut(tab) else {
+                let Some(feed) = this.state.works_feed_mut(tab) else {
                     return;
                 };
                 if !feed.request.is_current(generation) {
@@ -320,7 +558,9 @@ impl WorkspaceView {
                     Ok(page) => feed.apply_page(page.illusts, page.next_url, !load_more, |i| i.id),
                     Err(error) if error.requires_reauth() => {
                         feed.request.finish_ok();
-                        this.request_reconnect(error.to_string(), cx);
+                        let msg = error.to_string();
+                        this.services
+                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
                     }
                     Err(error) => {
                         feed.request.finish_err(error.to_string());
@@ -331,27 +571,30 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn load_artist_similar(&mut self, load_more: bool, cx: &mut Context<Self>) {
-        let Some(artist_id) = self.artist.artist_id else {
+    pub(super) fn load_similar(&mut self, load_more: bool, cx: &mut Context<Self>) {
+        let Some(artist_id) = self.state.artist_id else {
             return;
         };
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone())
         };
-        let client = self.client(cx);
 
         let (generation, next_url) = if load_more {
-            let Some((generation, cursor)) = self.artist.similar.begin_load_more() else {
+            let Some((generation, cursor)) = self.state.similar.begin_load_more() else {
                 return;
             };
             (generation, Some(cursor))
         } else {
-            (self.artist.similar.reset_for_reload(), None)
+            (self.state.similar.reset_for_reload(), None)
         };
 
         cx.notify();
 
-        self.artist.similar.request.task = Some(cx.spawn(async move |this, cx| {
+        self.state.similar.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let cursor = next_url.clone();
@@ -365,14 +608,15 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.artist.similar.request.is_current(generation) {
+                if !this.state.similar.request.is_current(generation) {
                     return;
                 }
                 match result {
                     Ok(page) => {
-                        this.artist.similar.apply_page(
+                        this.state.similar.apply_page(
                             page.user_previews,
                             page.next_url,
                             !load_more,
@@ -380,11 +624,13 @@ impl WorkspaceView {
                         );
                     }
                     Err(error) if error.requires_reauth() => {
-                        this.artist.similar.request.finish_ok();
-                        this.request_reconnect(error.to_string(), cx);
+                        this.state.similar.request.finish_ok();
+                        let msg = error.to_string();
+                        this.services
+                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
                     }
                     Err(error) => {
-                        this.artist.similar.request.finish_err(error.to_string());
+                        this.state.similar.request.finish_err(error.to_string());
                     }
                 }
                 cx.notify();
@@ -392,16 +638,12 @@ impl WorkspaceView {
         }));
     }
 
-    pub(in crate::ui) fn click_artist_profile_follow(
-        &mut self,
-        clicked_private: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(detail) = &self.artist.detail else {
+    pub fn click_follow(&mut self, clicked_private: bool, cx: &mut Context<Self>) {
+        let Some(detail) = &self.state.detail else {
             return;
         };
-        let next = self.artist.follow_state.transition(clicked_private);
-        self.artist.follow_state = next;
+        let next = self.state.follow_state.transition(clicked_private);
+        self.state.follow_state = next;
 
         let user_id = detail.user.id;
         let name = detail.user.name.clone();
@@ -412,14 +654,16 @@ impl WorkspaceView {
         } else {
             BookmarkRestrict::Public
         };
-        self.toggle_follow_artist(
-            user_id,
-            name,
-            account,
-            avatar,
-            next.is_followed(),
-            restrict,
-            cx,
-        );
+        self.services.update(cx, |services, cx| {
+            services.toggle_follow_artist(
+                user_id,
+                name,
+                account,
+                avatar,
+                next.is_followed(),
+                restrict,
+                cx,
+            );
+        });
     }
 }

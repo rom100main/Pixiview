@@ -1,6 +1,7 @@
 //! Desktop UI workspace composed of isolated GPUI entities and domain-scoped feature modules.
 mod async_state;
 mod auth;
+mod autocomplete;
 mod components;
 mod events;
 mod favorites_panel;
@@ -21,21 +22,21 @@ use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Subscription, UniformListScrollHandle, Window,
 };
 
-use self::components::artist_row::ArtistRowActions;
+use self::autocomplete::{AUTOCOMPLETE_DEBOUNCE, AutocompleteState};
 use self::components::illust_card::CardActions;
-use self::components::remote_feed::FeedKind;
+use self::components::remote_feed::{FeedKind, fetch_with_session_refresh};
 use self::events::{AppEvent, NavEvent};
 use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
 use self::keyboard::KeyboardNavigation;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
-use self::pages::artist_profile::ArtistProfileState;
+use self::pages::artist_profile::ArtistProfileView;
 use self::pages::bookmarks::BookmarksView;
 use self::pages::feeds::FeedsView;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
-use self::pages::search::{SearchControls, SearchState};
+use self::pages::search::SearchView;
 use self::services::AppServices;
 use crate::db::BookmarkStore;
-use crate::pixiv::{AuthSession, PixivClient, PixivIllust};
+use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, PixivIllust};
 
 /// Left sidebar width (`w_56` = 14rem = 224px).
 const LEFT_SIDEBAR_PX: f32 = 224.0;
@@ -85,12 +86,12 @@ pub struct WorkspaceView {
     services: Entity<AppServices>,
     nav: NavState,
     keyboard: KeyboardNavigation,
+    autocomplete: AutocompleteState,
     feeds: Entity<FeedsView>,
     bookmarks: Entity<BookmarksView>,
-    search: SearchState,
-    search_controls: SearchControls,
+    search: Entity<SearchView>,
     detail: IllustDetailState,
-    artist: ArtistProfileState,
+    artist: Entity<ArtistProfileView>,
     editor: Entity<BookmarkEditorView>,
     global_search_input: Entity<InputState>,
     following_scroll: UniformListScrollHandle,
@@ -107,22 +108,6 @@ impl WorkspaceView {
         edit: |this, id, _, cx| this.open_bookmark_editor_by_id(id, cx),
     };
 
-    pub(in crate::ui) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions {
-        open_artist: |this, id, _, cx| this.navigate_to(Page::Artist(id), cx),
-        open_illust: |this, id, _, cx| this.open_illust_from_active_list(id, cx),
-        toggle_follow: |this, user, follow, restrict, _, cx| {
-            this.toggle_follow_artist(
-                user.id,
-                user.name,
-                user.account,
-                user.profile_image_urls.medium,
-                follow,
-                restrict,
-                cx,
-            );
-        },
-    };
-
     #[must_use]
     pub fn new(
         client: PixivClient,
@@ -137,6 +122,10 @@ impl WorkspaceView {
         let feeds_sub = cx.subscribe_in(&feeds, window, Self::on_nav_event);
         let bookmarks = cx.new(|cx| BookmarksView::new(services.clone(), window, cx));
         let bookmarks_sub = cx.subscribe_in(&bookmarks, window, Self::on_nav_event);
+        let search = cx.new(|cx| SearchView::new(services.clone(), window, cx));
+        let search_sub = cx.subscribe_in(&search, window, Self::on_nav_event);
+        let artist = cx.new(|cx| ArtistProfileView::new(services.clone(), cx));
+        let artist_sub = cx.subscribe_in(&artist, window, Self::on_nav_event);
         let editor = cx.new(|cx| BookmarkEditorView::new(services.clone(), window, cx));
         let editor_sub = cx.subscribe_in(&editor, window, Self::on_editor_event);
 
@@ -145,26 +134,26 @@ impl WorkspaceView {
         });
         let global_search_sub =
             cx.subscribe_in(&global_search_input, window, Self::on_global_search_event);
-        let (search_controls, search_subs) = SearchControls::new(window, cx);
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             services_sub,
             feeds_sub,
             bookmarks_sub,
+            search_sub,
+            artist_sub,
             editor_sub,
             global_search_sub,
         ];
-        subscriptions.extend(search_subs);
 
         Self {
             services,
             nav: NavState::default(),
             keyboard: KeyboardNavigation::default(),
+            autocomplete: AutocompleteState::default(),
             feeds,
             bookmarks,
-            search: SearchState::default(),
-            search_controls,
+            search,
             detail: IllustDetailState::default(),
-            artist: ArtistProfileState::default(),
+            artist,
             editor,
             global_search_input,
             following_scroll: UniformListScrollHandle::new(),
@@ -186,9 +175,8 @@ impl WorkspaceView {
                 cx.notify();
             }
             AppEvent::SessionSignedOut => {
-                self.search.clear();
+                self.autocomplete.clear();
                 self.detail.clear();
-                self.artist.clear();
                 self.nav.history.clear();
                 cx.notify();
             }
@@ -285,21 +273,21 @@ impl WorkspaceView {
         {
             return Some(detail.clone());
         }
-        if let Some(found) = self.feeds.read(cx).find_cached_illust(illust_id) {
+        if let Some(found) = self
+            .detail
+            .related
+            .items
+            .iter()
+            .find(|i| i.id == illust_id)
+            .cloned()
+        {
             return Some(found);
         }
-        for slice in [
-            &self.search.illusts.items,
-            &self.detail.related.items,
-            &self.artist.illusts.items,
-            &self.artist.manga.items,
-            &self.artist.bookmarks.items,
-        ] {
-            if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
-                return Some(found.clone());
-            }
-        }
-        None
+        self.feeds
+            .read(cx)
+            .find_cached_illust(illust_id)
+            .or_else(|| self.search.read(cx).find_cached_illust(illust_id))
+            .or_else(|| self.artist.read(cx).find_cached_illust(illust_id))
     }
 
     fn set_remote_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) {
@@ -308,22 +296,7 @@ impl WorkspaceView {
         {
             detail.is_bookmarked = bookmarked;
         }
-        for feed in [
-            &mut self.artist.illusts,
-            &mut self.artist.manga,
-            &mut self.artist.bookmarks,
-            &mut self.detail.related,
-        ] {
-            feed.set_bookmarked_flag(illust_id, bookmarked);
-        }
-        if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
-            for item in &mut self.search.raw_illusts {
-                if item.id == illust_id {
-                    item.is_bookmarked = bookmarked;
-                }
-            }
-            self.search.recompute_visible_illusts();
-        }
+        self.detail.related.set_bookmarked_flag(illust_id, bookmarked);
     }
 
     /// Opens an illustration in the right-hand favorites editor and hydrates its bookmark tags.
@@ -339,24 +312,100 @@ impl WorkspaceView {
 
     /// Handles clicking the heart button on a card: if unbookmarked, adds the bookmark first
     /// and opens it in the right sidebar; if already bookmarked, opens it directly in the editor.
-    pub(in crate::ui) fn on_card_favorite_clicked(
-        &mut self,
-        illust_id: i64,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::ui) fn on_card_favorite_clicked(&self, illust_id: i64, cx: &mut Context<Self>) {
         let cached = self.find_cached_illust(illust_id, cx);
         let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
         if needs_add {
-            self.set_remote_bookmarked_flag(illust_id, true);
-            self.feeds.update(cx, |feeds, cx| {
-                if feeds.set_bookmarked_flag(illust_id, true) {
-                    cx.notify();
-                }
+            self.services.update(cx, |_, cx| {
+                AppServices::notify_bookmark_mutated(illust_id, true, cx);
             });
         }
         self.editor.update(cx, |editor, cx| {
             editor.load(illust_id, cached, needs_add, cx);
         });
+    }
+
+    #[must_use]
+    pub fn is_artist_followed(&self, user_id: i64, api_hint: bool, cx: &Context<Self>) -> bool {
+        self.services
+            .read(cx)
+            .is_artist_followed(user_id, api_hint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn toggle_follow_artist(
+        &self,
+        user_id: i64,
+        name: String,
+        account: String,
+        profile_image_url: Option<String>,
+        follow: bool,
+        restrict: BookmarkRestrict,
+        cx: &mut Context<Self>,
+    ) {
+        self.services.update(cx, |services, cx| {
+            services.toggle_follow_artist(
+                user_id,
+                name,
+                account,
+                profile_image_url,
+                follow,
+                restrict,
+                cx,
+            );
+        });
+    }
+
+    pub fn open_search_tag(&mut self, term: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, _| search.switch_to_illustrations_tab());
+        self.open_search_query(term, window, cx);
+    }
+
+    pub(in crate::ui) fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
+        if self.autocomplete.dismiss() {
+            cx.notify();
+        }
+    }
+
+    fn schedule_autocomplete(&mut self, term: &str, cx: &mut Context<Self>) {
+        let trimmed = term.trim().to_owned();
+        if trimmed.is_empty() {
+            self.autocomplete.clear();
+            cx.notify();
+            return;
+        }
+        let Some(session) = self.session(cx) else {
+            return;
+        };
+        let generation = self.autocomplete.request.begin();
+        let client = self.client(cx);
+
+        self.autocomplete.request.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOCOMPLETE_DEBOUNCE).await;
+            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
+                let client = client.clone();
+                let word = trimmed.clone();
+                async move { client.search_autocomplete(&token, &word).await }
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if let Some(fresh) = refreshed {
+                    this.persist_refreshed_session(fresh, cx);
+                }
+                if !this.autocomplete.request.is_current(generation) {
+                    return;
+                }
+                this.autocomplete.request.finish_ok();
+                if let Ok(tags) = result {
+                    this.autocomplete.open = !tags.is_empty();
+                    this.autocomplete.index = None;
+                    this.autocomplete.items = Arc::from(tags);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub fn restore_saved_session(&self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -452,14 +501,21 @@ impl WorkspaceView {
                 .feeds
                 .update(cx, |feeds, cx| feeds.activate(FeedKind::Feed, cx)),
             Page::Search => {
-                if self.nav.global_query.trim().is_empty() {
-                    self.ensure_trending_loaded(cx);
-                } else if self.search.query.word != self.nav.global_query.trim() {
-                    self.execute_current_search(cx);
+                let query = self.nav.global_query.trim().to_owned();
+                let fallback = self.autocomplete.items.clone();
+                if query.is_empty() {
+                    self.search.update(cx, SearchView::ensure_trending_loaded);
+                } else if self.search.read(cx).query_word() != query {
+                    self.autocomplete.dismiss();
+                    self.search.update(cx, |search, cx| {
+                        search.execute_query(&query, fallback, cx);
+                    });
                 }
             }
             Page::IllustDetail(illust_id) => self.load_illust_detail(illust_id, cx),
-            Page::Artist(artist_id) => self.load_artist_profile(artist_id, cx),
+            Page::Artist(artist_id) => self
+                .artist
+                .update(cx, |artist, cx| artist.load_artist(artist_id, cx)),
             Page::Bookmarks => {}
         }
     }
@@ -477,9 +533,13 @@ impl WorkspaceView {
         }
         self.nav.global_query.clone_from(&trimmed);
         self.global_search_input
-            .update(cx, |input, cx| input.set_value(trimmed, window, cx));
+            .update(cx, |input, cx| input.set_value(trimmed.clone(), window, cx));
         self.nav.page = Page::Search;
-        self.execute_current_search(cx);
+        self.autocomplete.dismiss();
+        let fallback = self.autocomplete.items.clone();
+        self.search.update(cx, |search, cx| {
+            search.execute_query(&trimmed, fallback, cx);
+        });
         cx.notify();
     }
 
@@ -514,7 +574,7 @@ impl WorkspaceView {
         match event {
             InputEvent::Change => self.schedule_autocomplete(&query, cx),
             InputEvent::PressEnter { .. } => {
-                self.search.autocomplete.dismiss();
+                self.autocomplete.dismiss();
                 self.open_search_query(&query, window, cx);
                 window.focus(&self.keyboard_focus, cx);
             }

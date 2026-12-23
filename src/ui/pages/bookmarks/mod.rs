@@ -198,11 +198,6 @@ impl BookmarksView {
         self.illust_indices.len()
     }
 
-    #[must_use]
-    pub const fn last_tile_px(&self) -> f32 {
-        self.last_tile_px
-    }
-
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input
             .read(cx)
