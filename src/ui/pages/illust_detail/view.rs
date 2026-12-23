@@ -142,7 +142,7 @@ impl WorkspaceView {
 
     fn render_detail_save_button(&self, cx: &Context<Self>) -> Button {
         let page_count = self.detail.page_urls.len();
-        let (icon, label, tooltip, disabled, primary) = match self.detail.save_status {
+        let (icon, label, tooltip, disabled) = match self.detail.save_status {
             SaveStatus::Idle => (
                 IconName::Download,
                 "Save".to_owned(),
@@ -152,14 +152,12 @@ impl WorkspaceView {
                     "Save image to Downloads".to_owned()
                 },
                 page_count == 0,
-                false,
             ),
             SaveStatus::Saving => (
                 IconName::Download,
                 "Saving…".to_owned(),
                 "Saving to Downloads…".to_owned(),
                 true,
-                false,
             ),
             SaveStatus::Saved(n) => (
                 IconName::Check,
@@ -169,11 +167,11 @@ impl WorkspaceView {
                     "Saved".to_owned()
                 },
                 "Saved to Downloads".to_owned(),
-                true,
-                true,
+                false,
             ),
         };
-        let btn = Button::new("detail-save-btn")
+        Button::new("detail-save-btn")
+            .outline()
             .small()
             .icon(icon)
             .label(label)
@@ -182,12 +180,7 @@ impl WorkspaceView {
             .accessibility_label("Save image to Downloads")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.save_current_illust(cx);
-            }));
-        if primary {
-            btn.primary()
-        } else {
-            btn.outline()
-        }
+            }))
     }
 
     fn render_detail_action_bar(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
@@ -201,12 +194,26 @@ impl WorkspaceView {
         let like_busy = self.detail.like_status == LikeStatus::Sending;
         let is_bookmarked = self.is_illust_bookmarked(illust_id, illust.is_bookmarked);
 
+        let like_label = if is_liked {
+            "Liked"
+        } else if like_busy {
+            "Liking…"
+        } else {
+            "Like"
+        };
         let like_btn = Button::new("detail-like-btn")
+            .outline()
             .small()
-            .icon(IconName::ThumbsUp)
-            .label(if is_liked { "Liked" } else { "Like" })
-            .disabled(!has_cookie || like_busy || is_liked)
-            .tooltip(if has_cookie {
+            .icon(if is_liked {
+                IconName::Check
+            } else {
+                IconName::ThumbsUp
+            })
+            .label(like_label)
+            .disabled(!has_cookie || like_busy)
+            .tooltip(if is_liked {
+                "Liked"
+            } else if has_cookie {
                 "Send Like (いいね)"
             } else {
                 "Sign in with web session to Like"
@@ -214,11 +221,6 @@ impl WorkspaceView {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.like_current_illust(cx);
             }));
-        let like_btn = if is_liked {
-            like_btn.primary()
-        } else {
-            like_btn.outline()
-        };
 
         let fav_btn = Button::new("detail-fav-btn")
             .small()
@@ -531,6 +533,9 @@ impl WorkspaceView {
             .pb_2()
             .gap_3()
             .child(self.render_detail_action_bar(illust, cx))
+            .when_some(self.detail.error.as_ref(), |c, err| {
+                c.child(Alert::error("detail-action-error", err.clone()))
+            })
             .child(
                 div()
                     .text_lg()

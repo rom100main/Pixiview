@@ -98,15 +98,23 @@ pub fn extract_illust_page_urls(illust: &PixivIllust) -> Vec<String> {
     single.map_or_default(|u| vec![u.to_owned()])
 }
 
-/// Extracts Pixiv's web CSRF token (`"token":"..."`) embedded in `www.pixiv.net` HTML pages.
+/// Extracts Pixiv's web CSRF token (`"token":"..."` or HTML-escaped `&quot;token&quot;:&quot;...&quot;`)
+/// embedded in `www.pixiv.net` HTML pages.
 #[must_use]
 pub fn extract_csrf_token(html: &str) -> Option<String> {
-    for needle in [r#""token":""#, r#"\"token\":\""#] {
-        if let Some(start) = html.find(needle) {
-            let rest = html.get(start.saturating_add(needle.len())..)?;
-            let end_char = if needle.contains('\\') { '\\' } else { '"' };
-            if let Some(end) = rest.find(end_char) {
-                let candidate = rest.get(..end)?.trim();
+    const PATTERNS: &[(&str, &str)] = &[
+        (r#""token":""#, "\""),
+        (r#"\"token\":\""#, "\\"),
+        ("&quot;token&quot;:&quot;", "&quot;"),
+    ];
+    for &(needle, terminator) in PATTERNS {
+        let mut search = html;
+        while let Some(start) = search.find(needle) {
+            let Some(rest) = search.get(start.saturating_add(needle.len())..) else {
+                break;
+            };
+            if let Some(end) = rest.find(terminator) {
+                let candidate = rest.get(..end).unwrap_or("").trim();
                 if candidate.len() >= 16
                     && candidate
                         .bytes()
@@ -115,9 +123,30 @@ pub fn extract_csrf_token(html: &str) -> Option<String> {
                     return Some(candidate.to_owned());
                 }
             }
+            search = rest;
         }
     }
     None
+}
+
+#[derive(Debug, Deserialize)]
+struct WebLikeEnvelope {
+    #[serde(default)]
+    error: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    message: String,
+}
+
+fn verify_web_like_response(body: &str) -> Result<(), ApiError> {
+    let env: WebLikeEnvelope = serde_json::from_str(body).map_err(|_| ApiError::Decode)?;
+    if env.error {
+        let msg = env.message.trim().to_owned();
+        return Err(ApiError::HttpStatus {
+            code: 400,
+            detail: (!msg.is_empty()).then_some(msg),
+        });
+    }
+    Ok(())
 }
 
 impl PixivClient {
@@ -198,11 +227,12 @@ impl PixivClient {
         let page_url = Url::parse(&format!("https://www.pixiv.net/artworks/{illust_id}"))
             .map_err(|_| ApiError::ProtocolViolation("failed to build artwork page URL"))?;
         let html = self
-            .get_web_ajax_text(Some(php_session_id), page_url, "https://www.pixiv.net/")
+            .get_web_html_text(php_session_id, page_url, "https://www.pixiv.net/")
             .await?;
-        let token = extract_csrf_token(&html).ok_or(ApiError::ProtocolViolation(
-            "couldn’t extract Pixiv CSRF token",
-        ))?;
+        let token = extract_csrf_token(&html).ok_or_else(|| {
+            eprintln!("[pixiview][like] failed to find CSRF token in Pixiv artwork HTML");
+            ApiError::ProtocolViolation("couldn’t extract Pixiv CSRF token")
+        })?;
         self.store_csrf_token(token.clone());
         Ok(token)
     }
@@ -231,13 +261,14 @@ impl PixivClient {
             )
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(body) => verify_web_like_response(&body),
             Err(ApiError::Forbidden | ApiError::HttpStatus { code: 400, .. }) => {
                 self.clear_csrf_token();
                 let fresh = self.resolve_csrf_token(php_session_id, illust_id).await?;
-                self.post_web_ajax_json(php_session_id, &fresh, WEB_LIKE_URL, &referer, payload)
+                let body = self
+                    .post_web_ajax_json(php_session_id, &fresh, WEB_LIKE_URL, &referer, payload)
                     .await?;
-                Ok(())
+                verify_web_like_response(&body)
             }
             Err(error) => Err(error),
         }
@@ -356,6 +387,11 @@ mod tests {
         assert_eq!(
             extract_csrf_token(html).as_deref(),
             Some("0123456789abcdef0123456789abcdef")
+        );
+        let escaped_html = r#"<meta name="global-data" content="{&quot;token&quot;:&quot;fedcba9876543210fedcba9876543210&quot;}">"#;
+        assert_eq!(
+            extract_csrf_token(escaped_html).as_deref(),
+            Some("fedcba9876543210fedcba9876543210")
         );
     }
 }

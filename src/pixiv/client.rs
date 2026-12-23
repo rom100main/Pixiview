@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{
-    ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER,
-    RETRY_AFTER, USER_AGENT,
+    ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, ORIGIN,
+    REFERER, RETRY_AFTER, USER_AGENT,
 };
 use serde::Deserialize;
 use url::{Host, Url};
@@ -350,6 +350,89 @@ impl PixivClient {
         Ok(body)
     }
 
+    pub(super) async fn get_web_html_text(
+        &self,
+        php_session_id: &PhpSessionId,
+        mut url: Url,
+        referer: &str,
+    ) -> Result<String, ApiError> {
+        let cookie_header =
+            HeaderValue::from_str(&format!("PHPSESSID={}", php_session_id.as_str()))
+                .map_err(|_| ApiError::ProtocolViolation("invalid PHPSESSID header"))?;
+        let referer_header = HeaderValue::from_str(referer)
+            .map_err(|_| ApiError::ProtocolViolation("invalid referer header"))?;
+
+        let runtime = shared_tokio_runtime()?;
+        let client = self.web_http.clone();
+
+        for _ in 0..4 {
+            let url_display = url.to_string();
+            let req_url = url.clone();
+            let client_step = client.clone();
+            let cookie_step = cookie_header.clone();
+            let referer_step = referer_header.clone();
+
+            let (status, location, retry_after, body) =
+                AbortOnDrop(runtime.handle().spawn(async move {
+                    let response = client_step
+                        .get(req_url)
+                        .header(
+                            ACCEPT,
+                            HeaderValue::from_static("text/html,application/xhtml+xml"),
+                        )
+                        .header(COOKIE, cookie_step)
+                        .header(REFERER, referer_step)
+                        .send()
+                        .await
+                        .map_err(|error| {
+                            eprintln!(
+                                "[pixiview][web-html] GET {url_display} transport error: {error}"
+                            );
+                            ApiError::from_reqwest(&error)
+                        })?;
+                    let status = response.status().as_u16();
+                    let location = response
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let retry_after = parse_retry_after(response.headers());
+                    let body = response
+                        .text()
+                        .await
+                        .map_err(|error| ApiError::from_reqwest(&error))?;
+                    Ok::<_, ApiError>((status, location, retry_after, body))
+                }))
+                .await
+                .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
+
+            if matches!(status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = location
+                && let Ok(next) = url.join(&loc)
+                && next.scheme() == "https"
+                && next
+                    .host_str()
+                    .is_some_and(|h| h.eq_ignore_ascii_case("www.pixiv.net"))
+            {
+                url = next;
+                continue;
+            }
+
+            if !(200..300).contains(&status) {
+                eprintln!(
+                    "[pixiview][web-html] GET {url} -> HTTP {status} (retry_after={retry_after:?}) body={}",
+                    body_snippet(&body)
+                );
+                return Err(classify_http_error(status, retry_after, &body));
+            }
+            return Ok(body);
+        }
+
+        Err(ApiError::ProtocolViolation(
+            "too many redirects fetching Pixiv web page",
+        ))
+    }
+
     pub(super) async fn post_web_ajax_json(
         &self,
         php_session_id: &PhpSessionId,
@@ -375,8 +458,13 @@ impl PixivClient {
             let response = client
                 .post(&url_owned)
                 .header(COOKIE, cookie_header)
+                .header(ORIGIN, HeaderValue::from_static("https://www.pixiv.net"))
                 .header(REFERER, referer_header)
                 .header("x-csrf-token", csrf_header)
+                .header(
+                    "x-requested-with",
+                    HeaderValue::from_static("XMLHttpRequest"),
+                )
                 .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
                 .body(json_body)
                 .send()

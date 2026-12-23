@@ -670,6 +670,7 @@ impl WorkspaceView {
             return;
         };
         self.detail.like_status = LikeStatus::Sending;
+        self.detail.error = None;
         let client = self.client.clone();
         cx.notify();
 
@@ -682,6 +683,7 @@ impl WorkspaceView {
                         this.detail.liked_ids.insert(illust_id);
                     }
                     Err(error) => {
+                        eprintln!("[pixiview][like] illust={illust_id} failed: {error}");
                         this.detail.error = Some(error.to_string());
                     }
                 }
