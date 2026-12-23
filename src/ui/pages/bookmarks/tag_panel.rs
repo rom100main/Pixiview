@@ -18,8 +18,11 @@ use gpui_kit::{
     uniform_list,
 };
 
+use super::truncate_chip_label;
 use crate::db::{IndexedTagEntry, IndexedTagMeta, TagFilterState};
 use crate::ui::WorkspaceView;
+
+const MAX_TAG_CHIP_CHARS: usize = 24;
 
 impl WorkspaceView {
     fn render_active_tag_chips(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -29,14 +32,16 @@ impl WorkspaceView {
             return None;
         }
 
-        let mut bar = h_flex().flex_wrap().items_center().gap_1p5();
+        let mut bar = h_flex().w_full().flex_wrap().items_center().gap_1p5();
         for tag in include {
             let tag_name = tag.clone();
+            let short = truncate_chip_label(tag, MAX_TAG_CHIP_CHARS);
             bar = bar.child(
                 Button::new(SharedString::from(format!("active-inc-{tag}")))
                     .primary()
                     .xsmall()
-                    .label(format!("+ {tag}"))
+                    .label(format!("+ {short}"))
+                    .tooltip(format!("Remove included tag {tag}"))
                     .icon(IconName::Close)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_include_tag(&tag_name, cx);
@@ -45,11 +50,13 @@ impl WorkspaceView {
         }
         for tag in exclude {
             let tag_name = tag.clone();
+            let short = truncate_chip_label(tag, MAX_TAG_CHIP_CHARS);
             bar = bar.child(
                 Button::new(SharedString::from(format!("active-exc-{tag}")))
                     .danger()
                     .xsmall()
-                    .label(format!("- {tag}"))
+                    .label(format!("- {short}"))
+                    .tooltip(format!("Remove excluded tag {tag}"))
                     .icon(IconName::Close)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_exclude_tag(&tag_name, cx);
@@ -114,7 +121,8 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap_3()
-            .px_3()
+            .pl_3()
+            .pr_4()
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.45))
             .child(
@@ -126,17 +134,24 @@ impl WorkspaceView {
                     .overflow_hidden()
                     .child(
                         div()
+                            .min_w_0()
                             .text_sm()
                             .text_color(cx.theme().foreground)
-                            .truncate()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
                             .child(meta.name.clone()),
                     )
                     .when_some(meta.translated_name.as_ref(), |row, translated| {
                         row.child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .truncate()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .child(translated.clone()),
                         )
                     }),
@@ -205,6 +220,7 @@ impl WorkspaceView {
 
         v_flex()
             .w_full()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
@@ -213,13 +229,10 @@ impl WorkspaceView {
                     .gap_3()
                     .child(
                         div()
-                            .w_80()
-                            .max_w_full()
+                            .flex_1()
+                            .min_w_0()
                             .child(Input::new(&self.tag_search_input).cleanable(true)),
                     )
-                    .when_some(self.render_active_tag_chips(cx), |row, chips| {
-                        row.child(div().flex_1().min_w_0().child(chips))
-                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -228,6 +241,7 @@ impl WorkspaceView {
                             .child(format!("{tag_count} tags")),
                     ),
             )
+            .when_some(self.render_active_tag_chips(cx), ParentElement::child)
             .child(
                 div()
                     .w_full()

@@ -31,7 +31,8 @@ use self::pages::search::{SearchControls, SearchState};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use self::sync::SyncState;
 use crate::db::{
-    BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedTagEntry, SortOrder,
+    BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedArtistEntry,
+    IndexedTagEntry, SortOrder,
 };
 use crate::pixiv::PixivClient;
 
@@ -80,6 +81,8 @@ struct BrowseState {
     illust_indices: Arc<[u32]>,
     unfiltered_tags: Arc<[IndexedTagEntry]>,
     visible_tags: Arc<[IndexedTagEntry]>,
+    unfiltered_artists: Arc<[IndexedArtistEntry]>,
+    visible_artists: Arc<[IndexedArtistEntry]>,
     followed_artists: Arc<[FollowedArtistRow]>,
     total_count: usize,
     index_generation: Generation,
@@ -96,6 +99,8 @@ impl Default for BrowseState {
             illust_indices: Arc::from([]),
             unfiltered_tags: Arc::from([]),
             visible_tags: Arc::from([]),
+            unfiltered_artists: Arc::from([]),
+            visible_artists: Arc::from([]),
             followed_artists: Arc::from([]),
             total_count: 0,
             index_generation: Generation::default(),
@@ -124,10 +129,12 @@ pub struct WorkspaceView {
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
+    artist_search_input: Entity<InputState>,
     editor_tag_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
     following_scroll: UniformListScrollHandle,
     tag_list_scroll: UniformListScrollHandle,
+    artist_list_scroll: UniformListScrollHandle,
     content_scroll: ListState,
     lightbox_focus: FocusHandle,
     synced_grid_rows: usize,
@@ -153,6 +160,8 @@ impl WorkspaceView {
         let tag_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter tags (Japanese or English)…")
         });
+        let artist_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter artists…"));
         let editor_tag_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
 
@@ -166,6 +175,11 @@ impl WorkspaceView {
         let search_sub = cx.subscribe_in(&search_input, window, Self::on_search_input_event);
         let tag_search_sub =
             cx.subscribe_in(&tag_search_input, window, Self::on_tag_search_input_event);
+        let artist_search_sub = cx.subscribe_in(
+            &artist_search_input,
+            window,
+            Self::on_artist_search_input_event,
+        );
         let editor_tag_sub =
             cx.subscribe_in(&editor_tag_input, window, Self::on_editor_tag_input_event);
         let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
@@ -174,6 +188,7 @@ impl WorkspaceView {
             global_search_sub,
             search_sub,
             tag_search_sub,
+            artist_search_sub,
             editor_tag_sub,
             sort_sub,
         ];
@@ -196,10 +211,12 @@ impl WorkspaceView {
             global_search_input,
             search_input,
             tag_search_input,
+            artist_search_input,
             editor_tag_input,
             sort_select,
             following_scroll: UniformListScrollHandle::new(),
             tag_list_scroll: UniformListScrollHandle::new(),
+            artist_list_scroll: UniformListScrollHandle::new(),
             content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             lightbox_focus: cx.focus_handle(),
             synced_grid_rows: 0,
@@ -368,6 +385,22 @@ impl WorkspaceView {
         }
     }
 
+    fn on_artist_search_input_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+            let value = input.read(cx).value().to_string();
+            if self.browse.filter.artist_search_query != value {
+                self.browse.filter.artist_search_query = value;
+                self.apply_artist_search(cx);
+            }
+        }
+    }
+
     fn on_editor_tag_input_event(
         &mut self,
         input: &Entity<InputState>,
@@ -443,6 +476,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn apply_artist_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = &self.browse.index {
+            self.browse.visible_artists = index.filter_artists(
+                &self.browse.unfiltered_artists,
+                &self.browse.filter.artist_search_query,
+            );
+        }
+        cx.notify();
+    }
+
     pub(super) fn apply_sort_only(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = &self.browse.index {
             self.browse.illust_indices = index.query_illusts_only(&self.browse.filter);
@@ -463,6 +506,11 @@ impl WorkspaceView {
             self.browse.visible_tags = index.filter_tags(
                 &self.browse.unfiltered_tags,
                 &self.browse.filter.tag_search_query,
+            );
+            self.browse.unfiltered_artists = result.unfiltered_artists;
+            self.browse.visible_artists = index.filter_artists(
+                &self.browse.unfiltered_artists,
+                &self.browse.filter.artist_search_query,
             );
             if reset_scroll {
                 self.content_scroll.scroll_to(ListOffset::default());
@@ -487,13 +535,25 @@ impl WorkspaceView {
         self.on_filter_changed(cx);
     }
 
-    /// Resets all search, sort, checkbox, and tag filters back to v1 defaults.
+    pub(super) fn toggle_include_artist(&mut self, user_id: i64, cx: &mut Context<Self>) {
+        self.browse.filter.toggle_include_artist(user_id);
+        self.on_filter_changed(cx);
+    }
+
+    pub(super) fn toggle_exclude_artist(&mut self, user_id: i64, cx: &mut Context<Self>) {
+        self.browse.filter.toggle_exclude_artist(user_id);
+        self.on_filter_changed(cx);
+    }
+
+    /// Resets all search, sort, checkbox, tag, and artist filters back to defaults.
     pub fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browse.search_debounce_task = None;
         self.browse.filter.reset();
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.tag_search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.artist_search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.sort_select.update(cx, |select, cx| {
             select.set_selected_index(Some(IndexPath::default()), window, cx);

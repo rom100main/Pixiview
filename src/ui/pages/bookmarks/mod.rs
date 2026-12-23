@@ -1,5 +1,6 @@
-//! Local Bookmarks page: scrollable search/filter/tag header (item 0)
+//! Local Bookmarks page: scrollable search/filter/tag/artist header (item 0)
 //! paired with the 6-wide virtualized illustration grid (items `1..=row_count`).
+mod artist_panel;
 mod filters;
 mod tag_panel;
 mod toolbar;
@@ -23,7 +24,39 @@ use crate::ui::WorkspaceView;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 
+pub(super) fn truncate_chip_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
 impl WorkspaceView {
+    fn render_sync_status_line(&self, cx: &Context<Self>) -> AnyElement {
+        let status_summary = self
+            .sync
+            .toolbar_summary(self.browse.total_count, Instant::now());
+        let status_color = if self.sync.retry.is_some() {
+            cx.theme().warning
+        } else {
+            cx.theme().muted_foreground
+        };
+
+        div()
+            .w_full()
+            .min_w_0()
+            .text_xs()
+            .text_color(status_color)
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(status_summary)
+            .into_any_element()
+    }
+
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let range = row_slice_range(row_index, self.browse.illust_indices.len());
         let rendered_count = range.len();
@@ -113,7 +146,7 @@ impl WorkspaceView {
                                         EmptyTitle::new().child("No bookmarks match your filters"),
                                     )
                                     .description(EmptyDescription::new().child(
-                                        "Adjust your search, checkboxes, or tag filters to see results.",
+                                        "Adjust your search, checkboxes, tag, or artist filters to see results.",
                                     )),
                             ),
                         )
@@ -141,9 +174,17 @@ impl WorkspaceView {
             .when_some(banner_error, |col, status| {
                 col.child(Alert::error("workspace-status", status))
             })
+            .child(self.render_sync_status_line(cx))
             .child(self.render_toolbar(cx))
             .child(self.render_filter_checkboxes(cx))
-            .child(self.render_tag_panel(cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(self.render_tag_panel(cx)))
+                    .child(div().flex_1().min_w_0().child(self.render_artist_panel(cx))),
+            )
             .when_some(empty_section, ParentElement::child)
             .into_any_element()
     }
