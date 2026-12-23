@@ -11,6 +11,64 @@ pub struct PixpediaInfo {
     pub parent_tag: Option<String>,
 }
 
+fn non_empty_str(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Parses Pixiv's Web Ajax `/ajax/tag/info?tag={word}&lang=en` response into [`PixpediaInfo`]
+/// and an optional English tag translation.
+///
+/// # Errors
+/// Returns [`ApiError::Decode`] if JSON parsing fails.
+pub fn parse_web_tag_info_pixpedia(
+    body: &str,
+) -> Result<(Option<PixpediaInfo>, Option<String>), ApiError> {
+    let root: serde_json::Value = serde_json::from_str(body).map_err(|_| ApiError::Decode)?;
+    if root
+        .get("error")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok((None, None));
+    }
+    let Some(body_obj) = root.get("body").and_then(serde_json::Value::as_object) else {
+        return Ok((None, None));
+    };
+
+    let en_obj = body_obj.get("en").and_then(serde_json::Value::as_object);
+    let ja_obj = body_obj.get("ja").and_then(serde_json::Value::as_object);
+
+    let Some(tag) = non_empty_str(body_obj, "tag")
+        .or_else(|| ja_obj.and_then(|o| non_empty_str(o, "tag")))
+        .or_else(|| en_obj.and_then(|o| non_empty_str(o, "tag")))
+    else {
+        return Ok((None, None));
+    };
+
+    let image_url =
+        non_empty_str(body_obj, "thumbnail").or_else(|| non_empty_str(body_obj, "image"));
+    let abstract_text = en_obj
+        .and_then(|o| non_empty_str(o, "abstract"))
+        .or_else(|| non_empty_str(body_obj, "abstract"))
+        .or_else(|| ja_obj.and_then(|o| non_empty_str(o, "abstract")));
+    let parent_tag = non_empty_str(body_obj, "parent_tag");
+    let en_tag = en_obj
+        .and_then(|o| non_empty_str(o, "tag"))
+        .filter(|en| !en.eq_ignore_ascii_case(&tag));
+
+    let pixpedia = (image_url.is_some() || abstract_text.is_some()).then_some(PixpediaInfo {
+        tag,
+        image_url,
+        abstract_text,
+        parent_tag,
+    });
+    Ok((pixpedia, en_tag))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelatedTag {
     pub name: String,
@@ -123,7 +181,75 @@ pub fn parse_web_search_tag_info(word: &str, body: &str) -> Result<WebTagSearchI
 
 #[cfg(test)]
 mod tests {
-    use super::{PixpediaInfo, RelatedTag, parse_web_search_tag_info};
+    use super::{PixpediaInfo, RelatedTag, parse_web_search_tag_info, parse_web_tag_info_pixpedia};
+
+    #[test]
+    fn parses_web_tag_info_pixpedia_with_en_fallback_and_empty_bodies() {
+        let ja_only = r#"{
+            "error": false,
+            "body": {
+                "tag": "風景",
+                "abstract": "情緒豊かな風景を描いたイラストに付けられるタグ。",
+                "thumbnail": "https://i.pximg.net/c/384x280_80_a2_g2/sample.jpg",
+                "en": null,
+                "ja": {
+                    "tag": "風景",
+                    "abstract": "情緒豊かな風景を描いたイラストに付けられるタグ。"
+                }
+            }
+        }"#;
+        let parsed = parse_web_tag_info_pixpedia(ja_only);
+        assert!(parsed.is_ok());
+        if let Ok((pixpedia, en_tag)) = parsed {
+            assert_eq!(
+                pixpedia,
+                Some(PixpediaInfo {
+                    tag: "風景".to_owned(),
+                    image_url: Some("https://i.pximg.net/c/384x280_80_a2_g2/sample.jpg".to_owned()),
+                    abstract_text: Some(
+                        "情緒豊かな風景を描いたイラストに付けられるタグ。".to_owned()
+                    ),
+                    parent_tag: None,
+                })
+            );
+            assert_eq!(en_tag, None);
+        }
+
+        let with_en = r#"{
+            "error": false,
+            "body": {
+                "tag": "初音ミク",
+                "abstract": "日本語の概要",
+                "thumbnail": "https://i.pximg.net/c/384x280/miku.jpg",
+                "en": {
+                    "tag": "Hatsune Miku",
+                    "abstract": "Virtual singer created by Crypton Future Media."
+                },
+                "ja": {
+                    "tag": "初音ミク",
+                    "abstract": "日本語の概要"
+                }
+            }
+        }"#;
+        let parsed_en = parse_web_tag_info_pixpedia(with_en);
+        assert!(parsed_en.is_ok());
+        if let Ok((pixpedia, en_tag)) = parsed_en {
+            assert_eq!(
+                pixpedia.as_ref().and_then(|p| p.abstract_text.as_deref()),
+                Some("Virtual singer created by Crypton Future Media.")
+            );
+            assert_eq!(en_tag.as_deref(), Some("Hatsune Miku"));
+        }
+
+        assert_eq!(
+            parse_web_tag_info_pixpedia(r#"{"error":false,"body":[]}"#).ok(),
+            Some((None, None))
+        );
+        assert_eq!(
+            parse_web_tag_info_pixpedia(r#"{"error":true,"body":[]}"#).ok(),
+            Some((None, None))
+        );
+    }
 
     #[test]
     fn parses_web_ajax_pixpedia_and_handles_php_empty_arrays() {
