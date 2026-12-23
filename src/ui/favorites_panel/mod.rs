@@ -1,18 +1,31 @@
-//! Right sidebar ("last favorites edit panel") for rapid bookmark & tag curation.
+//! Right sidebar ("last favorites edit panel") GPUI entity for rapid bookmark & tag curation.
 mod tags;
 mod view;
 
 use std::sync::Arc;
 
-use gpui_kit::{Context, UniformListScrollHandle, Window};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, KeyDownEvent, ScrollStrategy,
+    Subscription, UniformListScrollHandle, Window,
+};
 
 pub use self::tags::{EditorTagRow, MAX_BOOKMARK_TAGS};
 use self::tags::{auto_bookmark_restrict, build_editor_tag_rows, select_auto_bookmark_tags};
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
-use crate::ui::WorkspaceView;
 use crate::ui::async_state::AsyncSlot;
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::events::AppEvent;
+use crate::ui::services::AppServices;
+
+/// Outbound navigation and focus requests emitted by [`BookmarkEditorView`].
+#[derive(Clone, Debug)]
+pub enum BookmarkEditorEvent {
+    OpenIllust(i64),
+    OpenArtist(i64),
+    StepTagCursorFromInput { down: bool },
+}
 
 /// State of the right-hand favorites tag editor panel.
 pub struct BookmarkEditorState {
@@ -85,6 +98,17 @@ impl BookmarkEditorState {
     }
 }
 
+/// Standalone GPUI entity for the right-hand favorites & tag editor sidebar.
+pub struct BookmarkEditorView {
+    services: Entity<AppServices>,
+    pub(super) state: BookmarkEditorState,
+    pub(super) tag_input: Entity<InputState>,
+    pub(super) focused_row: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<BookmarkEditorEvent> for BookmarkEditorView {}
+
 async fn persist_new_bookmark_to_store(
     store: crate::db::BookmarkStore,
     illust: PixivIllust,
@@ -109,115 +133,184 @@ async fn persist_new_bookmark_to_store(
     .await;
 }
 
-impl WorkspaceView {
+impl BookmarkEditorView {
+    #[must_use]
+    pub fn new(
+        services: Entity<AppServices>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tag_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
+        let tag_sub = cx.subscribe_in(&tag_input, window, Self::on_tag_input_event);
+        let services_sub = cx.subscribe(&services, |this, services, event, cx| {
+            this.on_app_event(&services, event, cx);
+        });
+        let initial_user_tags = services.read(cx).user_tags.clone();
+
+        Self {
+            services,
+            state: BookmarkEditorState {
+                user_tags: initial_user_tags,
+                ..BookmarkEditorState::default()
+            },
+            tag_input,
+            focused_row: None,
+            _subscriptions: vec![tag_sub, services_sub],
+        }
+    }
+
+    fn on_app_event(
+        &mut self,
+        services: &Entity<AppServices>,
+        event: &AppEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AppEvent::IndexReloaded => {
+                self.state.user_tags = services.read(cx).user_tags.clone();
+                self.state.rebuild_rows();
+                cx.notify();
+            }
+            AppEvent::SessionSignedOut => {
+                self.state.clear();
+                self.focused_row = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_tag_input_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = input.read(cx).value().to_string();
+        match event {
+            InputEvent::Change => {
+                if self.state.tag_query != value {
+                    self.state.tag_query = value;
+                    self.state.rebuild_rows();
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => {
+                self.state.tag_query = value;
+                self.submit_tag_input(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn on_filter_key_down(
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        cx.emit(BookmarkEditorEvent::StepTagCursorFromInput { down });
+    }
+
     /// Returns the effective bookmarked state for `illust_id`, checking the active editor
     /// first so immediate favorites/removals reflect right away.
     #[must_use]
     pub fn is_illust_bookmarked(&self, illust_id: i64, api_hint: bool) -> bool {
-        if self.editor.illust.as_ref().map(|i| i.id) == Some(illust_id) {
-            return self.editor.is_bookmarked;
+        if self.state.illust.as_ref().map(|i| i.id) == Some(illust_id) {
+            return self.state.is_bookmarked;
         }
         api_hint
     }
 
-    pub(super) fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
-        if let Some(detail) = &self.detail.illust
-            && detail.id == illust_id
-        {
-            return Some(detail.clone());
-        }
-        for slice in [
-            &self.feeds.home.items,
-            &self.feeds.rankings.items,
-            &self.feeds.feed.items,
-            &self.search.illusts.items,
-            &self.detail.related.items,
-            &self.artist.illusts.items,
-            &self.artist.manga.items,
-            &self.artist.bookmarks.items,
-        ] {
-            if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
-                return Some(found.clone());
-            }
-        }
-        None
+    #[must_use]
+    pub const fn current_illust(&self) -> Option<&PixivIllust> {
+        self.state.illust.as_ref()
     }
 
-    pub(super) fn set_remote_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) {
-        if let Some(detail) = &mut self.detail.illust
-            && detail.id == illust_id
-        {
-            detail.is_bookmarked = bookmarked;
-        }
-        for feed in [
-            &mut self.feeds.home,
-            &mut self.feeds.rankings,
-            &mut self.feeds.feed,
-            &mut self.artist.illusts,
-            &mut self.artist.manga,
-            &mut self.artist.bookmarks,
-            &mut self.detail.related,
-        ] {
-            feed.set_bookmarked_flag(illust_id, bookmarked);
-        }
-        if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
-            for item in &mut self.search.raw_illusts {
-                if item.id == illust_id {
-                    item.is_bookmarked = bookmarked;
-                }
-            }
-            self.search.recompute_visible_illusts();
+    #[must_use]
+    pub const fn is_bookmarked(&self) -> bool {
+        self.state.is_bookmarked
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[EditorTagRow] {
+        &self.state.rows
+    }
+
+    pub fn set_focused_row(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        if self.focused_row != row {
+            self.focused_row = row;
+            cx.notify();
         }
     }
 
-    /// Opens an illustration in the right-hand favorites editor and hydrates its bookmark tags.
-    pub(in crate::ui) fn open_bookmark_editor_by_id(
+    pub fn reveal_row(&self, ix: usize) {
+        self.state.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+    }
+
+    /// Appends a printable character to the tag filter input when typing directly in Favorites.
+    pub fn handle_type_to_filter(
         &mut self,
-        illust_id: i64,
+        key_char: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let cached = self.find_cached_illust(illust_id);
-        self.load_bookmark_editor(illust_id, cached, false, cx);
-    }
-
-    /// Handles clicking the heart button on a card: if unbookmarked, adds the bookmark first
-    /// and opens it in the right sidebar; if already bookmarked, opens it directly in the editor.
-    pub(in crate::ui) fn on_card_favorite_clicked(
-        &mut self,
-        illust_id: i64,
-        cx: &mut Context<Self>,
-    ) {
-        let cached = self.find_cached_illust(illust_id);
-        let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
-        if needs_add {
-            self.set_remote_bookmarked_flag(illust_id, true);
+    ) -> bool {
+        if self.state.illust.is_none()
+            || self
+                .tag_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return false;
         }
-        self.load_bookmark_editor(illust_id, cached, needs_add, cx);
+        let next_value = format!("{}{key_char}", self.tag_input.read(cx).value());
+        self.tag_input.update(cx, |input, cx| {
+            input.set_value(next_value.clone(), window, cx);
+        });
+        self.tag_input.read(cx).focus_handle(cx).focus(window, cx);
+        self.state.tag_query = next_value;
+        self.state.rebuild_rows();
+        cx.notify();
+        true
     }
 
-    fn load_bookmark_editor(
+    /// Loads `illust_id` into the editor, optionally bookmarking it with auto-tags first.
+    pub fn load(
         &mut self,
         illust_id: i64,
         cached: Option<PixivIllust>,
         add_if_unbookmarked: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client, store) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone(), services.store.clone())
         };
 
-        self.editor.illust = None;
-        self.editor.is_bookmarked = false;
-        self.editor.restrict = BookmarkRestrict::Public;
-        self.editor.selected_tags.clear();
-        self.editor.rows = Arc::from([]);
-        self.editor.save_req.error = None;
-        let generation = self.editor.load_req.begin();
-        let client = self.client(cx);
-        let store = self.store(cx);
+        self.state.illust = None;
+        self.state.is_bookmarked = false;
+        self.state.restrict = BookmarkRestrict::Public;
+        self.state.selected_tags.clear();
+        self.state.rows = Arc::from([]);
+        self.state.save_req.error = None;
+        let generation = self.state.load_req.begin();
         cx.notify();
 
-        self.editor.load_req.task = Some(cx.spawn(async move |this, cx| {
+        self.state.load_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let cached = cached.clone();
@@ -260,132 +353,149 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.editor.load_req.is_current(generation) {
+                if !this.state.load_req.is_current(generation) {
                     return;
                 }
-                match result {
-                    Ok((mut illust, detail)) => {
-                        illust.is_bookmarked = detail.is_bookmarked;
-                        this.notify_bookmark_mutated(illust.id, detail.is_bookmarked, cx);
-                        this.editor.is_bookmarked = detail.is_bookmarked;
-                        this.editor.restrict = detail.restrict;
-                        this.editor.selected_tags = detail
-                            .tags
-                            .into_iter()
-                            .filter(|t| t.is_registered)
-                            .map(|t| t.name)
-                            .collect();
-                        this.editor.illust = Some(illust);
-                        this.editor.load_req.finish_ok();
-                        this.editor.rebuild_rows();
-                        if add_if_unbookmarked {
-                            this.schedule_index_reload(cx);
-                        }
-                    }
-                    Err(error) if error.requires_reauth() => {
-                        this.editor.load_req.finish_ok();
-                        if add_if_unbookmarked {
-                            this.notify_bookmark_mutated(illust_id, false, cx);
-                        }
-                        this.request_reconnect(error.to_string(), cx);
-                    }
-                    Err(error) => {
-                        if add_if_unbookmarked {
-                            this.notify_bookmark_mutated(illust_id, false, cx);
-                        }
-                        this.editor.load_req.finish_err(error.to_string());
-                    }
-                }
-                cx.notify();
+                this.apply_load_result(illust_id, add_if_unbookmarked, result, cx);
             });
         }));
     }
 
-    pub(in crate::ui) fn submit_editor_tag_input(
+    fn apply_load_result(
         &mut self,
-        window: &mut Window,
+        illust_id: i64,
+        add_if_unbookmarked: bool,
+        result: Result<(PixivIllust, crate::pixiv::BookmarkDetail), crate::pixiv::ApiError>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.illust.is_none() {
+        match result {
+            Ok((mut illust, detail)) => {
+                illust.is_bookmarked = detail.is_bookmarked;
+                self.notify_bookmark_mutated(illust.id, detail.is_bookmarked, cx);
+                self.state.is_bookmarked = detail.is_bookmarked;
+                self.state.restrict = detail.restrict;
+                self.state.selected_tags = detail
+                    .tags
+                    .into_iter()
+                    .filter(|t| t.is_registered)
+                    .map(|t| t.name)
+                    .collect();
+                self.state.illust = Some(illust);
+                self.state.load_req.finish_ok();
+                self.state.rebuild_rows();
+                if add_if_unbookmarked {
+                    self.services.update(cx, |s, cx| s.schedule_index_reload(cx));
+                }
+            }
+            Err(error) if error.requires_reauth() => {
+                self.state.load_req.finish_ok();
+                if add_if_unbookmarked {
+                    self.notify_bookmark_mutated(illust_id, false, cx);
+                }
+                let msg = error.to_string();
+                self.services
+                    .update(cx, |s, cx| s.request_reconnect(msg, cx));
+            }
+            Err(error) => {
+                if add_if_unbookmarked {
+                    self.notify_bookmark_mutated(illust_id, false, cx);
+                }
+                self.state.load_req.finish_err(error.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    fn notify_bookmark_mutated(&self, illust_id: i64, bookmarked: bool, cx: &mut Context<Self>) {
+        self.services.update(cx, |_, cx| {
+            AppServices::notify_bookmark_mutated(illust_id, bookmarked, cx);
+        });
+    }
+
+    pub(super) fn submit_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.illust.is_none() {
             return;
         }
-        let trimmed = self.editor.tag_query.trim().to_owned();
+        let trimmed = self.state.tag_query.trim().to_owned();
         if trimmed.is_empty() {
             return;
         }
         let already_selected = self
-            .editor
+            .state
             .selected_tags
             .iter()
             .any(|existing| existing == &trimmed);
-        if !already_selected && self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS {
+        if !already_selected && self.state.selected_tags.len() >= MAX_BOOKMARK_TAGS {
             return;
         }
         if !already_selected {
-            self.editor.selected_tags.insert(0, trimmed);
-            self.editor.is_bookmarked = true;
+            self.state.selected_tags.insert(0, trimmed);
+            self.state.is_bookmarked = true;
         }
-        self.editor.tag_query.clear();
-        self.editor_tag_input
+        self.state.tag_query.clear();
+        self.tag_input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.editor.rebuild_rows();
+        self.state.rebuild_rows();
         if already_selected {
             cx.notify();
         } else {
-            self.persist_editor_bookmark(cx);
+            self.persist_bookmark(cx);
         }
     }
 
-    pub(in crate::ui) fn toggle_editor_tag(&mut self, tag_name: &str, cx: &mut Context<Self>) {
+    pub fn toggle_tag(&mut self, tag_name: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
-            .editor
+            .state
             .selected_tags
             .iter()
             .position(|existing| existing == tag_name)
         {
-            self.editor.selected_tags.remove(pos);
+            self.state.selected_tags.remove(pos);
         } else {
-            if self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS {
+            if self.state.selected_tags.len() >= MAX_BOOKMARK_TAGS {
                 return;
             }
             // Move newly added tag straight to the top of the list.
-            self.editor.selected_tags.insert(0, tag_name.to_owned());
+            self.state.selected_tags.insert(0, tag_name.to_owned());
         }
-        self.editor.is_bookmarked = true;
-        self.editor.rebuild_rows();
-        self.persist_editor_bookmark(cx);
+        self.state.is_bookmarked = true;
+        self.state.rebuild_rows();
+        self.persist_bookmark(cx);
     }
 
-    pub(in crate::ui) fn toggle_editor_visibility(&mut self, cx: &mut Context<Self>) {
-        self.editor.restrict = match self.editor.restrict {
+    pub fn toggle_visibility(&mut self, cx: &mut Context<Self>) {
+        self.state.restrict = match self.state.restrict {
             BookmarkRestrict::Public => BookmarkRestrict::Private,
             BookmarkRestrict::Private => BookmarkRestrict::Public,
         };
-        self.editor.is_bookmarked = true;
-        self.persist_editor_bookmark(cx);
+        self.state.is_bookmarked = true;
+        self.persist_bookmark(cx);
     }
 
-    pub(in crate::ui) fn remove_editor_bookmark(&mut self, cx: &mut Context<Self>) {
-        let Some(illust) = self.editor.illust.clone() else {
+    pub fn remove_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(illust) = self.state.illust.clone() else {
             return;
         };
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client, store) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone(), services.store.clone())
         };
         let illust_id = illust.id;
-        self.editor.is_bookmarked = false;
-        self.editor.selected_tags.clear();
-        self.editor.rebuild_rows();
-        self.editor.load_req.error = None;
+        self.state.is_bookmarked = false;
+        self.state.selected_tags.clear();
+        self.state.rebuild_rows();
+        self.state.load_req.error = None;
         self.notify_bookmark_mutated(illust_id, false, cx);
-        let generation = self.editor.save_req.begin();
-        let client = self.client(cx);
-        let store = self.store(cx);
+        let generation = self.state.save_req.begin();
         cx.notify();
 
-        self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
+        self.state.save_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 async move { client.delete_bookmark(&token, illust_id).await }
@@ -401,45 +511,37 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.editor.save_req.is_current(generation) {
+                if !this.state.save_req.is_current(generation) {
                     return;
                 }
-                match result {
-                    Ok(()) => {
-                        this.editor.save_req.finish_ok();
-                        this.schedule_index_reload(cx);
-                    }
-                    Err(error) if error.requires_reauth() => {
-                        this.editor.save_req.finish_ok();
-                        this.request_reconnect(error.to_string(), cx);
-                    }
-                    Err(error) => this.editor.save_req.finish_err(error.to_string()),
-                }
-                cx.notify();
+                this.apply_save_result(result, cx);
             });
         }));
     }
 
-    fn persist_editor_bookmark(&mut self, cx: &mut Context<Self>) {
-        let Some(illust) = self.editor.illust.clone() else {
+    fn persist_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(illust) = self.state.illust.clone() else {
             return;
         };
-        let Some(session) = self.session(cx) else {
-            return;
+        let (session, client, store) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone(), services.store.clone())
         };
         let illust_id = illust.id;
-        let restrict = self.editor.restrict;
-        let tags = self.editor.selected_tags.clone();
-        self.editor.load_req.error = None;
+        let restrict = self.state.restrict;
+        let tags = self.state.selected_tags.clone();
+        self.state.load_req.error = None;
         self.notify_bookmark_mutated(illust_id, true, cx);
-        let generation = self.editor.save_req.begin();
-        let client = self.client(cx);
-        let store = self.store(cx);
+        let generation = self.state.save_req.begin();
         cx.notify();
 
-        self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
+        self.state.save_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
                 let tags = tags.clone();
@@ -481,24 +583,35 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh, cx);
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
                 }
-                if !this.editor.save_req.is_current(generation) {
+                if !this.state.save_req.is_current(generation) {
                     return;
                 }
-                match result {
-                    Ok(()) => {
-                        this.editor.save_req.finish_ok();
-                        this.schedule_index_reload(cx);
-                    }
-                    Err(error) if error.requires_reauth() => {
-                        this.editor.save_req.finish_ok();
-                        this.request_reconnect(error.to_string(), cx);
-                    }
-                    Err(error) => this.editor.save_req.finish_err(error.to_string()),
-                }
-                cx.notify();
+                this.apply_save_result(result, cx);
             });
         }));
+    }
+
+    fn apply_save_result(
+        &mut self,
+        result: Result<(), crate::pixiv::ApiError>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.state.save_req.finish_ok();
+                self.services.update(cx, |s, cx| s.schedule_index_reload(cx));
+            }
+            Err(error) if error.requires_reauth() => {
+                self.state.save_req.finish_ok();
+                let msg = error.to_string();
+                self.services
+                    .update(cx, |s, cx| s.request_reconnect(msg, cx));
+            }
+            Err(error) => self.state.save_req.finish_err(error.to_string()),
+        }
+        cx.notify();
     }
 }

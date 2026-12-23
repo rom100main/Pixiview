@@ -31,7 +31,7 @@ use self::components::artist_row::ArtistRowActions;
 use self::components::illust_card::CardActions;
 use self::components::remote_feed::{FeedKind, RemoteFeeds};
 use self::events::AppEvent;
-use self::favorites_panel::BookmarkEditorState;
+use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
 use self::keyboard::KeyboardNavigation;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileState;
@@ -39,10 +39,8 @@ use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
 use self::pages::search::{SearchControls, SearchState};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use self::services::AppServices;
-use crate::db::{
-    BookmarkStore, FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder,
-};
-use crate::pixiv::{AuthSession, PixivClient};
+use crate::db::{BookmarkStore, FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder};
+use crate::pixiv::{AuthSession, PixivClient, PixivIllust};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(30);
 /// Left sidebar width (`w_56` = 14rem = 224px).
@@ -120,12 +118,11 @@ pub struct WorkspaceView {
     search_controls: SearchControls,
     detail: IllustDetailState,
     artist: ArtistProfileState,
-    editor: BookmarkEditorState,
+    editor: Entity<BookmarkEditorView>,
     global_search_input: Entity<InputState>,
     search_input: Entity<InputState>,
     tag_search_input: Entity<InputState>,
     artist_search_input: Entity<InputState>,
-    editor_tag_input: Entity<InputState>,
     sort_select: Entity<SelectState<Vec<&'static str>>>,
     following_scroll: UniformListScrollHandle,
     tag_list_scroll: UniformListScrollHandle,
@@ -172,6 +169,8 @@ impl WorkspaceView {
         let window_handle = window.window_handle();
         let services = cx.new(|_| AppServices::new(client, store, window_handle));
         let services_sub = cx.subscribe(&services, Self::on_app_event);
+        let editor = cx.new(|cx| BookmarkEditorView::new(services.clone(), window, cx));
+        let editor_sub = cx.subscribe_in(&editor, window, Self::on_editor_event);
 
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search Pixiv illustrations or artists…")
@@ -185,8 +184,6 @@ impl WorkspaceView {
         });
         let artist_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter artists…"));
-        let editor_tag_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
 
         let sort_labels: Vec<&'static str> =
             SortOrder::ALL.iter().map(|sort| sort.label()).collect();
@@ -203,17 +200,15 @@ impl WorkspaceView {
             window,
             Self::on_artist_search_input_event,
         );
-        let editor_tag_sub =
-            cx.subscribe_in(&editor_tag_input, window, Self::on_editor_tag_input_event);
         let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
         let (search_controls, search_subs) = SearchControls::new(window, cx);
         let mut subscriptions = vec![
             services_sub,
+            editor_sub,
             global_search_sub,
             search_sub,
             tag_search_sub,
             artist_search_sub,
-            editor_tag_sub,
             sort_sub,
         ];
         subscriptions.extend(search_subs);
@@ -228,12 +223,11 @@ impl WorkspaceView {
             search_controls,
             detail: IllustDetailState::default(),
             artist: ArtistProfileState::default(),
-            editor: BookmarkEditorState::default(),
+            editor,
             global_search_input,
             search_input,
             tag_search_input,
             artist_search_input,
-            editor_tag_input,
             sort_select,
             following_scroll: UniformListScrollHandle::new(),
             tag_list_scroll: UniformListScrollHandle::new(),
@@ -264,7 +258,6 @@ impl WorkspaceView {
                 self.search.clear();
                 self.detail.clear();
                 self.artist.clear();
-                self.editor.clear();
                 self.nav.history.clear();
                 cx.notify();
             }
@@ -272,9 +265,6 @@ impl WorkspaceView {
                 cx.notify();
             }
             AppEvent::IndexReloaded => {
-                let user_tags = self.services.read(cx).user_tags.clone();
-                self.editor.user_tags = user_tags;
-                self.editor.rebuild_rows();
                 self.apply_grid_filter(false, cx);
             }
             AppEvent::BookmarkMutated {
@@ -285,6 +275,116 @@ impl WorkspaceView {
                 cx.notify();
             }
         }
+    }
+
+    fn on_editor_event(
+        &mut self,
+        _editor: &Entity<BookmarkEditorView>,
+        event: &BookmarkEditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            BookmarkEditorEvent::OpenIllust(illust_id) => {
+                self.open_illust_from_active_list(*illust_id, cx);
+            }
+            BookmarkEditorEvent::OpenArtist(artist_id) => {
+                self.navigate_to(Page::Artist(*artist_id), cx);
+            }
+            BookmarkEditorEvent::StepTagCursorFromInput { down } => {
+                self.step_editor_cursor_from_input(*down, window, cx);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_illust_bookmarked(
+        &self,
+        illust_id: i64,
+        api_hint: bool,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.editor
+            .read(cx)
+            .is_illust_bookmarked(illust_id, api_hint)
+    }
+
+    fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        if let Some(detail) = &self.detail.illust
+            && detail.id == illust_id
+        {
+            return Some(detail.clone());
+        }
+        for slice in [
+            &self.feeds.home.items,
+            &self.feeds.rankings.items,
+            &self.feeds.feed.items,
+            &self.search.illusts.items,
+            &self.detail.related.items,
+            &self.artist.illusts.items,
+            &self.artist.manga.items,
+            &self.artist.bookmarks.items,
+        ] {
+            if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
+                return Some(found.clone());
+            }
+        }
+        None
+    }
+
+    fn set_remote_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) {
+        if let Some(detail) = &mut self.detail.illust
+            && detail.id == illust_id
+        {
+            detail.is_bookmarked = bookmarked;
+        }
+        for feed in [
+            &mut self.feeds.home,
+            &mut self.feeds.rankings,
+            &mut self.feeds.feed,
+            &mut self.artist.illusts,
+            &mut self.artist.manga,
+            &mut self.artist.bookmarks,
+            &mut self.detail.related,
+        ] {
+            feed.set_bookmarked_flag(illust_id, bookmarked);
+        }
+        if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
+            for item in &mut self.search.raw_illusts {
+                if item.id == illust_id {
+                    item.is_bookmarked = bookmarked;
+                }
+            }
+            self.search.recompute_visible_illusts();
+        }
+    }
+
+    /// Opens an illustration in the right-hand favorites editor and hydrates its bookmark tags.
+    pub(in crate::ui) fn open_bookmark_editor_by_id(
+        &self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let cached = self.find_cached_illust(illust_id);
+        self.editor
+            .update(cx, |editor, cx| editor.load(illust_id, cached, false, cx));
+    }
+
+    /// Handles clicking the heart button on a card: if unbookmarked, adds the bookmark first
+    /// and opens it in the right sidebar; if already bookmarked, opens it directly in the editor.
+    pub(in crate::ui) fn on_card_favorite_clicked(
+        &mut self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let cached = self.find_cached_illust(illust_id);
+        let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
+        if needs_add {
+            self.set_remote_bookmarked_flag(illust_id, true);
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.load(illust_id, cached, needs_add, cx);
+        });
     }
 
     pub fn restore_saved_session(&self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -319,10 +419,6 @@ impl WorkspaceView {
         self.services.read(cx).client.clone()
     }
 
-    pub(in crate::ui) fn store(&self, cx: &Context<Self>) -> BookmarkStore {
-        self.services.read(cx).store.clone()
-    }
-
     pub(in crate::ui) fn persist_refreshed_session(
         &self,
         fresh: AuthSession,
@@ -335,17 +431,6 @@ impl WorkspaceView {
     pub(in crate::ui) fn request_reconnect(&self, reason: String, cx: &mut Context<Self>) {
         self.services
             .update(cx, |services, cx| services.request_reconnect(reason, cx));
-    }
-
-    pub(in crate::ui) fn notify_bookmark_mutated(
-        &self,
-        illust_id: i64,
-        bookmarked: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.services.update(cx, |_, cx| {
-            AppServices::notify_bookmark_mutated(illust_id, bookmarked, cx);
-        });
     }
 
     fn current_snapshot(&self) -> NavigationSnapshot {
@@ -527,30 +612,6 @@ impl WorkspaceView {
                 self.browse.filter.artist_search_query = value;
                 self.apply_artist_search(cx);
             }
-        }
-    }
-
-    fn on_editor_tag_input_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = input.read(cx).value().to_string();
-        match event {
-            InputEvent::Change => {
-                if self.editor.tag_query != value {
-                    self.editor.tag_query = value;
-                    self.editor.rebuild_rows();
-                    cx.notify();
-                }
-            }
-            InputEvent::PressEnter { .. } => {
-                self.editor.tag_query = value;
-                self.submit_editor_tag_input(window, cx);
-            }
-            _ => {}
         }
     }
 

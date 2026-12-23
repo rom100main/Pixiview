@@ -1,4 +1,4 @@
-//! Rendering for the right-sidebar favorites & tag editor panel.
+//! Rendering for the right-sidebar favorites & tag editor panel ([`BookmarkEditorView`]).
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
@@ -17,20 +17,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems, transparent_black,
-    uniform_list,
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
+    transparent_black, uniform_list,
 };
 
-use super::{EditorTagRow, MAX_BOOKMARK_TAGS};
+use super::{BookmarkEditorEvent, BookmarkEditorView, EditorTagRow, MAX_BOOKMARK_TAGS};
 use crate::pixiv::PixivIllust;
-use crate::ui::keyboard::KeyboardRegion;
-use crate::ui::navigation::Page;
-use crate::ui::{RIGHT_SIDEBAR_PX, WorkspaceView};
+use crate::ui::RIGHT_SIDEBAR_PX;
 
 const EDITOR_ROW_HEIGHT_PX: f32 = 30.0;
 
-impl WorkspaceView {
+impl BookmarkEditorView {
     fn render_editor_tag_item(
         name: &str,
         translated_name: Option<&str>,
@@ -63,7 +61,7 @@ impl WorkspaceView {
                 if selected { "Remove" } else { "Add" }
             ))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_editor_tag(&tag_name, cx);
+                this.toggle_tag(&tag_name, cx);
             }));
 
         div()
@@ -192,8 +190,8 @@ impl WorkspaceView {
             .gap_1p5()
             .min_w_0()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.navigate_to(Page::Artist(artist_id), cx);
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(BookmarkEditorEvent::OpenArtist(artist_id));
             }))
             .child(
                 Avatar::new()
@@ -227,7 +225,7 @@ impl WorkspaceView {
         } else {
             illust.image_urls.square_medium.clone()
         };
-        let is_private = self.editor.restrict.is_private();
+        let is_private = self.state.restrict.is_private();
 
         let vis_btn = Button::new("editor-toggle-visibility")
             .xsmall()
@@ -244,7 +242,7 @@ impl WorkspaceView {
                 "Public favorite (click to make Private)"
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_editor_visibility(cx);
+                this.toggle_visibility(cx);
             }));
 
         let remove_btn = Button::new("editor-remove-favorite")
@@ -252,7 +250,7 @@ impl WorkspaceView {
             .ghost()
             .label("Remove")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.remove_editor_bookmark(cx);
+                this.remove_bookmark(cx);
             }));
 
         v_flex()
@@ -272,8 +270,8 @@ impl WorkspaceView {
                             .overflow_hidden()
                             .bg(cx.theme().muted)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_illust_from_active_list(illust_id, cx);
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(BookmarkEditorEvent::OpenIllust(illust_id));
                             }))
                             .child(
                                 img(SharedString::from(thumb))
@@ -297,8 +295,8 @@ impl WorkspaceView {
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_illust_from_active_list(illust_id, cx);
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(BookmarkEditorEvent::OpenIllust(illust_id));
                                     }))
                                     .child(illust.title.clone()),
                             )
@@ -312,17 +310,17 @@ impl WorkspaceView {
                     .justify_between()
                     .gap_2()
                     .child(vis_btn)
-                    .when(self.editor.is_bookmarked, |r| r.child(remove_btn)),
+                    .when(self.state.is_bookmarked, |r| r.child(remove_btn)),
             )
             .into_any_element()
     }
 
     fn render_editor_tag_filter_bar(&self, cx: &Context<Self>) -> AnyElement {
-        let trimmed = self.editor.tag_query.trim();
-        let at_limit = self.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS;
+        let trimmed = self.state.tag_query.trim();
+        let at_limit = self.state.selected_tags.len() >= MAX_BOOKMARK_TAGS;
         let already_selected = !trimmed.is_empty()
             && self
-                .editor
+                .state
                 .selected_tags
                 .iter()
                 .any(|existing| existing == trimmed);
@@ -336,8 +334,10 @@ impl WorkspaceView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .capture_key_down(cx.listener(Self::on_editor_filter_key_down))
-                    .child(Input::new(&self.editor_tag_input).small().cleanable(true)),
+                    .capture_key_down(cx.listener(|_, event, _, cx| {
+                        Self::on_filter_key_down(event, cx);
+                    }))
+                    .child(Input::new(&self.tag_input).small().cleanable(true)),
             )
             .child(
                 Button::new("editor-add-custom-tag")
@@ -355,13 +355,15 @@ impl WorkspaceView {
                     })
                     .accessibility_label("Add tag")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_editor_tag_input(window, cx);
+                        this.submit_tag_input(window, cx);
                     })),
             )
             .into_any_element()
     }
+}
 
-    pub(in crate::ui) fn render_right_sidebar(&self, cx: &Context<Self>) -> AnyElement {
+impl Render for BookmarkEditorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = v_flex()
             .w(px(RIGHT_SIDEBAR_PX))
             .h_full()
@@ -385,16 +387,16 @@ impl WorkspaceView {
                         .text_color(cx.theme().foreground)
                         .child("Favorites editor"),
                 )
-                .when(self.editor.is_busy(), |row| {
+                .when(self.state.is_busy(), |row| {
                     row.child(Spinner::new().small().color(cx.theme().primary))
                 }),
         );
 
-        if let Some(error) = self.editor.error() {
+        if let Some(error) = self.state.error() {
             panel = panel.child(Alert::error("editor-error", error.to_owned()));
         }
 
-        if self.editor.load_req.is_loading() && self.editor.illust.is_none() {
+        if self.state.load_req.is_loading() && self.state.illust.is_none() {
             return panel
                 .child(
                     v_flex()
@@ -414,7 +416,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        let Some(illust) = &self.editor.illust else {
+        let Some(illust) = &self.state.illust else {
             return panel
                 .child(
                     Empty::new().p_2().header(
@@ -426,7 +428,7 @@ impl WorkspaceView {
                 .into_any_element();
         };
 
-        let row_count = self.editor.rows.len();
+        let row_count = self.state.rows.len();
         panel
             .child(self.render_editor_illust_header(illust, cx))
             .child(self.render_editor_tag_filter_bar(cx))
@@ -440,21 +442,20 @@ impl WorkspaceView {
                             "editor-tag-list",
                             row_count,
                             cx.processor(|this, range: Range<usize>, _, cx| {
-                                let at_limit = this.editor.selected_tags.len() >= MAX_BOOKMARK_TAGS;
+                                let at_limit = this.state.selected_tags.len() >= MAX_BOOKMARK_TAGS;
                                 range
                                     .filter_map(|ix| {
-                                        let row = this.editor.rows.get(ix)?;
-                                        let focused =
-                                            this.keyboard.is_focused(KeyboardRegion::Favorites, ix);
+                                        let row = this.state.rows.get(ix)?;
+                                        let focused = this.focused_row == Some(ix);
                                         Some(Self::render_editor_row(row, at_limit, focused, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),
                         )
-                        .track_scroll(&self.editor.scroll)
+                        .track_scroll(&self.state.scroll)
                         .size_full(),
                     )
-                    .child(Scrollbar::vertical(&self.editor.scroll)),
+                    .child(Scrollbar::vertical(&self.state.scroll)),
             )
             .into_any_element()
     }

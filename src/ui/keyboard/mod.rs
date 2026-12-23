@@ -10,7 +10,7 @@ use self::state::step_matching_index;
 pub use self::state::{ContentLayout, KeyboardNavigation, KeyboardRegion, RegionLayout};
 use crate::pixiv::{BookmarkRestrict, FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::WorkspaceView;
-use crate::ui::favorites_panel::EditorTagRow;
+use crate::ui::favorites_panel::{BookmarkEditorView, EditorTagRow};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
 use crate::ui::pages::illust_detail::DetailRightPaneMode;
@@ -180,28 +180,26 @@ impl WorkspaceView {
         }
     }
 
+    pub(in crate::ui) fn sync_editor_focus(&self, cx: &mut Context<Self>) {
+        let focused = self
+            .keyboard
+            .cursor(KeyboardRegion::Favorites)
+            .filter(|&ix| self.keyboard.is_focused(KeyboardRegion::Favorites, ix));
+        self.editor
+            .update(cx, |editor, cx| editor.set_focused_row(focused, cx));
+    }
+
     pub(in crate::ui) fn on_workspace_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.detail.lightbox.is_open()
-            || self.keyboard.region() != KeyboardRegion::Favorites
-            || self.editor.illust.is_none()
-        {
+        if self.detail.lightbox.is_open() || self.keyboard.region() != KeyboardRegion::Favorites {
             return;
         }
         let mods = event.keystroke.modifiers;
         if mods.control || mods.platform || mods.alt || mods.function {
-            return;
-        }
-        if self
-            .editor_tag_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-        {
             return;
         }
         let Some(key_char) = event.keystroke.key_char.as_deref() else {
@@ -210,46 +208,34 @@ impl WorkspaceView {
         if key_char.is_empty() || key_char == " " || key_char.chars().any(char::is_control) {
             return;
         }
-        cx.stop_propagation();
-        let next_value = format!("{}{key_char}", self.editor_tag_input.read(cx).value());
-        self.editor_tag_input.update(cx, |input, cx| {
-            input.set_value(next_value.clone(), window, cx);
+        let handled = self.editor.update(cx, |editor, cx| {
+            editor.handle_type_to_filter(key_char, window, cx)
         });
-        self.editor_tag_input
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
-        self.editor.tag_query = next_value;
-        self.editor.rebuild_rows();
-        cx.notify();
+        if handled {
+            cx.stop_propagation();
+        }
     }
 
-    pub(in crate::ui) fn on_editor_filter_key_down(
+    pub(in crate::ui) fn step_editor_cursor_from_input(
         &mut self,
-        event: &KeyDownEvent,
+        down: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mods = event.keystroke.modifiers;
-        if mods.control || mods.platform || mods.alt {
-            return;
-        }
-        let down = match event.keystroke.key.as_str() {
-            "down" => true,
-            "up" => false,
-            _ => return,
+        let target = {
+            let rows = self.editor.read(cx).rows();
+            step_matching_index(None, rows.len(), down, |ix| {
+                matches!(rows.get(ix), Some(EditorTagRow::Tag { .. }))
+            })
         };
-        cx.stop_propagation();
-        let target = step_matching_index(None, self.editor.rows.len(), down, |ix| {
-            matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
-        });
         let _ = self
             .keyboard
             .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
         self.keyboard.set_favorites_cursor(target);
         if let Some(ix) = target {
-            self.reveal_keyboard_index(KeyboardRegion::Favorites, ix);
+            self.reveal_keyboard_index(KeyboardRegion::Favorites, ix, cx);
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -370,7 +356,7 @@ impl WorkspaceView {
         RegionLayout {
             sidebar_count,
             content,
-            favorites_count: self.editor.rows.len(),
+            favorites_count: self.editor.read(cx).rows().len(),
         }
     }
 
@@ -408,6 +394,7 @@ impl WorkspaceView {
         .on_action(cx.listener(|this, _: &DismissSelection, window, cx| {
             this.dismiss_autocomplete(cx);
             this.keyboard.hide();
+            this.sync_editor_focus(cx);
             window.focus(&this.keyboard_focus, cx);
             cx.notify();
         }))
@@ -450,11 +437,13 @@ impl WorkspaceView {
         }))
         .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
             this.keyboard.set_region(KeyboardRegion::Content);
+            this.sync_editor_focus(cx);
             this.history_step(true, window, cx);
             window.focus(&this.keyboard_focus, cx);
         }))
         .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
             this.keyboard.set_region(KeyboardRegion::Content);
+            this.sync_editor_focus(cx);
             this.history_step(false, window, cx);
             window.focus(&this.keyboard_focus, cx);
         }))
@@ -502,21 +491,25 @@ impl WorkspaceView {
                 .keyboard
                 .focus_region(KeyboardRegion::Favorites, layout);
             let current = self.keyboard.cursor(KeyboardRegion::Favorites);
-            let snapped = current
-                .filter(|&ix| matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. })))
-                .or_else(|| {
-                    step_matching_index(None, self.editor.rows.len(), true, |ix| {
-                        matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+            let snapped = {
+                let rows = self.editor.read(cx).rows();
+                current
+                    .filter(|&ix| matches!(rows.get(ix), Some(EditorTagRow::Tag { .. })))
+                    .or_else(|| {
+                        step_matching_index(None, rows.len(), true, |ix| {
+                            matches!(rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                        })
                     })
-                });
+            };
             self.keyboard.set_favorites_cursor(snapped);
             snapped
         } else {
             self.keyboard.focus_region(region, layout)
         };
         if let Some(index) = target {
-            self.reveal_keyboard_index(region, index);
+            self.reveal_keyboard_index(region, index, cx);
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -554,9 +547,12 @@ impl WorkspaceView {
     fn handle_move_vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = if self.keyboard.region() == KeyboardRegion::Favorites {
             let current = self.keyboard.cursor(KeyboardRegion::Favorites);
-            let next = step_matching_index(current, self.editor.rows.len(), down, |ix| {
-                matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
-            });
+            let next = {
+                let rows = self.editor.read(cx).rows();
+                step_matching_index(current, rows.len(), down, |ix| {
+                    matches!(rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                })
+            };
             let _ = self
                 .keyboard
                 .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
@@ -567,16 +563,18 @@ impl WorkspaceView {
         };
 
         if let Some(index) = target {
-            self.reveal_keyboard_index(self.keyboard.region(), index);
+            self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
 
     fn handle_move_horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout(cx)) {
-            self.reveal_keyboard_index(self.keyboard.region(), index);
+            self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -587,27 +585,33 @@ impl WorkspaceView {
             .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout(cx))
         {
             if self.keyboard.region() == KeyboardRegion::Favorites {
-                let snapped =
-                    step_matching_index(Some(index), self.editor.rows.len(), down, |ix| {
-                        matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
-                    });
+                let snapped = {
+                    let rows = self.editor.read(cx).rows();
+                    step_matching_index(Some(index), rows.len(), down, |ix| {
+                        matches!(rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                    })
+                };
                 self.keyboard.set_favorites_cursor(snapped);
                 if let Some(ix) = snapped {
-                    self.reveal_keyboard_index(KeyboardRegion::Favorites, ix);
+                    self.reveal_keyboard_index(KeyboardRegion::Favorites, ix, cx);
                 }
             } else {
-                self.reveal_keyboard_index(self.keyboard.region(), index);
+                self.reveal_keyboard_index(self.keyboard.region(), index, cx);
             }
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
 
     fn handle_move_edge(&mut self, end: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = if self.keyboard.region() == KeyboardRegion::Favorites {
-            let next = step_matching_index(None, self.editor.rows.len(), !end, |ix| {
-                matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
-            });
+            let next = {
+                let rows = self.editor.read(cx).rows();
+                step_matching_index(None, rows.len(), !end, |ix| {
+                    matches!(rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                })
+            };
             let _ = self
                 .keyboard
                 .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
@@ -618,13 +622,14 @@ impl WorkspaceView {
         };
 
         if let Some(index) = target {
-            self.reveal_keyboard_index(self.keyboard.region(), index);
+            self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
+        self.sync_editor_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
 
-    fn reveal_keyboard_index(&self, region: KeyboardRegion, index: usize) {
+    fn reveal_keyboard_index(&self, region: KeyboardRegion, index: usize, cx: &Context<Self>) {
         match region {
             KeyboardRegion::Sidebar => {
                 if let Some(artist_ix) = index.checked_sub(Page::SIDEBAR_NAV.len()) {
@@ -633,9 +638,7 @@ impl WorkspaceView {
                 }
             }
             KeyboardRegion::Favorites => {
-                self.editor
-                    .scroll
-                    .scroll_to_item(index, ScrollStrategy::Nearest);
+                self.editor.read(cx).reveal_row(index);
             }
             KeyboardRegion::Content => match self.nav.page {
                 Page::Bookmarks => {
@@ -787,9 +790,10 @@ impl WorkspaceView {
                 }
             }
             KeyboardRegion::Favorites => {
-                if let Some(illust_id) = self.editor.illust.as_ref().map(|i| i.id) {
+                if let Some(illust_id) = self.editor.read(cx).current_illust().map(|i| i.id) {
                     self.open_illust_from_active_list(illust_id, cx);
                     self.keyboard.set_region(KeyboardRegion::Content);
+                    self.sync_editor_focus(cx);
                 }
             }
             KeyboardRegion::Content => {
@@ -842,7 +846,7 @@ impl WorkspaceView {
 
     fn handle_open_artist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let artist_id = match self.keyboard.region() {
-            KeyboardRegion::Favorites => self.editor.illust.as_ref().map(|i| i.user.id),
+            KeyboardRegion::Favorites => self.editor.read(cx).current_illust().map(|i| i.user.id),
             KeyboardRegion::Content => match self.nav.page {
                 Page::IllustDetail(_) => {
                     if self.keyboard.is_visible()
@@ -872,6 +876,7 @@ impl WorkspaceView {
         if let Some(uid) = artist_id {
             self.navigate_to(Page::Artist(uid), cx);
             self.keyboard.set_region(KeyboardRegion::Content);
+            self.sync_editor_focus(cx);
             window.focus(&self.keyboard_focus, cx);
             cx.notify();
         }
@@ -883,11 +888,15 @@ impl WorkspaceView {
                 if !self.keyboard.is_visible() {
                     return;
                 }
-                if let Some(index) = self.keyboard.cursor(KeyboardRegion::Favorites)
-                    && let Some(EditorTagRow::Tag { name, .. }) = self.editor.rows.get(index)
-                {
-                    let tag_name = name.clone();
-                    self.toggle_editor_tag(&tag_name, cx);
+                let tag_name = self.keyboard.cursor(KeyboardRegion::Favorites).and_then(|ix| {
+                    match self.editor.read(cx).rows().get(ix) {
+                        Some(EditorTagRow::Tag { name, .. }) => Some(name.clone()),
+                        _ => None,
+                    }
+                });
+                if let Some(tag_name) = tag_name {
+                    self.editor
+                        .update(cx, |editor, cx| editor.toggle_tag(&tag_name, cx));
                 }
             }
             KeyboardRegion::Content => {
@@ -927,9 +936,12 @@ impl WorkspaceView {
         window.focus(&self.keyboard_focus, cx);
     }
 
-    fn handle_unbookmark_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Favorites && self.editor.is_bookmarked {
-            self.remove_editor_bookmark(cx);
+    fn handle_unbookmark_action(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Favorites
+            && self.editor.read(cx).is_bookmarked()
+        {
+            self.editor
+                .update(cx, BookmarkEditorView::remove_bookmark);
             window.focus(&self.keyboard_focus, cx);
         }
     }
@@ -944,7 +956,10 @@ impl WorkspaceView {
         }
 
         let target_user = if self.keyboard.region() == KeyboardRegion::Favorites {
-            self.editor.illust.as_ref().map(|i| i.user.clone())
+            self.editor
+                .read(cx)
+                .current_illust()
+                .map(|i| i.user.clone())
         } else if matches!(self.nav.page, Page::IllustDetail(_)) {
             if self.keyboard.is_visible()
                 && let Some(related) = self.focused_content_remote_illust()
@@ -987,15 +1002,24 @@ impl WorkspaceView {
     }
 
     fn handle_toggle_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard.region() == KeyboardRegion::Favorites && self.editor.is_bookmarked {
-            self.toggle_editor_visibility(cx);
+        let (editor_bookmarked, editor_illust_id) = {
+            let editor = self.editor.read(cx);
+            (
+                editor.is_bookmarked(),
+                editor.current_illust().map(|i| i.id),
+            )
+        };
+        if self.keyboard.region() == KeyboardRegion::Favorites && editor_bookmarked {
+            self.editor
+                .update(cx, BookmarkEditorView::toggle_visibility);
         } else if matches!(self.nav.page, Page::Artist(_)) {
             self.click_artist_profile_follow(true, cx);
         } else if let Page::IllustDetail(illust_id) = self.nav.page
-            && self.editor.is_bookmarked
-            && self.editor.illust.as_ref().map(|i| i.id) == Some(illust_id)
+            && editor_bookmarked
+            && editor_illust_id == Some(illust_id)
         {
-            self.toggle_editor_visibility(cx);
+            self.editor
+                .update(cx, BookmarkEditorView::toggle_visibility);
         }
         window.focus(&self.keyboard_focus, cx);
     }

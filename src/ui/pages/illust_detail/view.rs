@@ -193,7 +193,7 @@ impl WorkspaceView {
             .is_some_and(|s| s.php_session_id.is_some());
         let is_liked = self.detail.liked_ids.contains(&illust_id);
         let like_busy = self.detail.like_status == LikeStatus::Sending;
-        let is_bookmarked = self.is_illust_bookmarked(illust_id, illust.is_bookmarked);
+        let is_bookmarked = self.is_illust_bookmarked(illust_id, illust.is_bookmarked, cx);
 
         let like_label = if is_liked {
             "Liked"

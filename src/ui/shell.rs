@@ -398,7 +398,7 @@ impl WorkspaceView {
                         .min_h_0()
                         .child(self.active_page_content(cx)),
                 )
-                .child(self.render_right_sidebar(cx))
+                .child(self.editor.clone())
                 .into_any_element();
         }
 
