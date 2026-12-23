@@ -5,12 +5,13 @@ use url::Url;
 
 use super::client::{PixivClient, validate_app_api_next_url};
 use super::types::{
-    AccessToken, ApiError, PhpSessionId, PixivIllust, PixivUser, deserialize_i64_or_string,
-    deserialize_null_default,
+    AccessToken, ApiError, BookmarkPage, PhpSessionId, PixivIllust, PixivUser,
+    deserialize_i64_or_string, deserialize_null_default,
 };
 
 const ILLUST_DETAIL_URL: &str = "https://app-api.pixiv.net/v1/illust/detail";
 const ILLUST_COMMENTS_URL: &str = "https://app-api.pixiv.net/v3/illust/comments";
+const ILLUST_RELATED_URL: &str = "https://app-api.pixiv.net/v2/illust/related";
 const WEB_LIKE_URL: &str = "https://www.pixiv.net/ajax/illusts/like";
 
 #[derive(Debug, Deserialize)]
@@ -181,6 +182,32 @@ impl PixivClient {
         } else {
             Url::parse_with_params(ILLUST_COMMENTS_URL, [("illust_id", illust_id.to_string())])
                 .map_err(|_| ApiError::ProtocolViolation("failed to build comments URL"))?
+        };
+        self.get_app_api_json(access_token, url).await
+    }
+
+    /// Fetches a page of recommended/related illustrations for `illust_id`
+    /// (`/v2/illust/related?filter=for_android&illust_id=...`), or follows `next_url`.
+    ///
+    /// # Errors
+    /// Returns [`ApiError`] on URL, transport, HTTP, or JSON decode failure.
+    pub async fn illust_related_page(
+        &self,
+        access_token: &AccessToken,
+        illust_id: i64,
+        next_url: Option<&str>,
+    ) -> Result<BookmarkPage, ApiError> {
+        let url = if let Some(raw) = next_url {
+            validate_app_api_next_url(raw)?
+        } else {
+            Url::parse_with_params(
+                ILLUST_RELATED_URL,
+                [
+                    ("filter", "for_android".to_owned()),
+                    ("illust_id", illust_id.to_string()),
+                ],
+            )
+            .map_err(|_| ApiError::ProtocolViolation("failed to build related illusts URL"))?
         };
         self.get_app_api_json(access_token, url).await
     }

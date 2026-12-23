@@ -273,6 +273,7 @@ impl WorkspaceView {
             &self.feeds.rankings.illusts,
             &self.feeds.feed.illusts,
             &self.search.visible_illusts,
+            &self.detail.related,
             &self.artist.illusts.illusts,
             &self.artist.manga.illusts,
             &self.artist.bookmarks.illusts,
@@ -307,6 +308,15 @@ impl WorkspaceView {
                 }
                 feed.illusts = Arc::from(updated);
             }
+        }
+        if self.detail.related.iter().any(|i| i.id == illust_id) {
+            let mut updated = self.detail.related.to_vec();
+            for item in &mut updated {
+                if item.id == illust_id {
+                    item.is_bookmarked = bookmarked;
+                }
+            }
+            self.detail.related = Arc::from(updated);
         }
         if self.search.raw_illusts.iter().any(|i| i.id == illust_id) {
             for item in &mut self.search.raw_illusts {

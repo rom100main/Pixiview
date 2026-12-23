@@ -106,6 +106,14 @@ impl CardOptions {
         rank_badge: None,
         id_prefix: "artist",
     };
+
+    pub const RELATED: Self = Self {
+        show_title: false,
+        show_artist: false,
+        edit_mode: false,
+        rank_badge: None,
+        id_prefix: "related",
+    };
 }
 
 fn render_overlay_action(

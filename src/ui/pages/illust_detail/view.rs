@@ -23,10 +23,12 @@ use super::{DetailRightPaneMode, LikeStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::WorkspaceView;
 use crate::ui::components::html_text::clean_pixiv_html;
+use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::navigation::Page;
 
 pub const DETAIL_RIGHT_PANEL_PX: f32 = 360.0;
+const RELATED_TILE_PX: f32 = 156.0;
 
 pub(super) fn format_short_date(raw: &str) -> &str {
     raw.get(..10).unwrap_or(raw)
@@ -460,6 +462,88 @@ impl WorkspaceView {
         )
     }
 
+    fn render_related_illusts_section(&self, cx: &Context<Self>) -> AnyElement {
+        let mut section = v_flex()
+            .w_full()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Recommended"),
+            );
+
+        if self.detail.related_status.is_loading() && self.detail.related.is_empty() {
+            return section
+                .child(
+                    h_flex()
+                        .w_full()
+                        .py_4()
+                        .justify_center()
+                        .child(Spinner::new().small().color(cx.theme().primary)),
+                )
+                .into_any_element();
+        }
+
+        if self.detail.related.is_empty() {
+            return section
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No recommendations available."),
+                )
+                .into_any_element();
+        }
+
+        let mut grid = v_flex().w_full().gap_2();
+        for pair in self.detail.related.chunks(2) {
+            let mut row = h_flex().w_full().gap_2();
+            for item in pair {
+                let data = CardData::from_remote(item);
+                row = row.child(render_illust_card(
+                    &data,
+                    RELATED_TILE_PX,
+                    CardOptions::RELATED,
+                    cx,
+                ));
+            }
+            if pair.len() < 2 {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        section = section.child(grid);
+
+        if self.detail.related_status.is_loading_more() {
+            section = section.child(
+                h_flex()
+                    .w_full()
+                    .py_2()
+                    .justify_center()
+                    .child(Spinner::new().small().color(cx.theme().primary)),
+            );
+        } else if self.detail.related_next_url.is_some() {
+            section = section.child(
+                h_flex().w_full().pt_1().justify_center().child(
+                    Button::new("detail-related-load-more")
+                        .outline()
+                        .small()
+                        .label("Load more")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_more_detail_related(cx);
+                        })),
+                ),
+            );
+        }
+
+        section.into_any_element()
+    }
+
     fn render_detail_metadata_pane(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let caption = clean_pixiv_html(&illust.caption);
         let mut col = v_flex()
@@ -515,6 +599,7 @@ impl WorkspaceView {
             col = col.child(strip);
         }
         col.child(self.render_comments_preview(cx))
+            .child(self.render_related_illusts_section(cx))
             .into_any_element()
     }
 

@@ -11,7 +11,7 @@ use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Task, Window, px};
 use self::lightbox::LightboxState;
 use self::view::DETAIL_RIGHT_PANEL_PX;
 use crate::pixiv::{
-    ArtistNeighbors, CommentsPage, IllustComment, PixivIllust, UserWorkType,
+    ArtistNeighbors, BookmarkPage, CommentsPage, IllustComment, PixivIllust, UserWorkType,
     extract_illust_page_urls, select_artist_neighbors,
 };
 use crate::ui::components::remote_feed::fetch_with_session_refresh;
@@ -40,6 +40,9 @@ pub struct IllustDetailState {
     pub comments: Arc<[IllustComment]>,
     pub comments_next_url: Option<String>,
     pub comments_status: LoadStatus,
+    pub related: Arc<[PixivIllust]>,
+    pub related_next_url: Option<String>,
+    pub related_status: LoadStatus,
     pub right_mode: DetailRightPaneMode,
     pub liked_ids: HashSet<i64>,
     pub like_status: LikeStatus,
@@ -47,9 +50,11 @@ pub struct IllustDetailState {
     pub error: Option<String>,
     pub generation: Generation,
     pub comments_generation: Generation,
+    pub related_generation: Generation,
     pub detail_task: Option<Task<()>>,
     pub works_task: Option<Task<()>>,
     pub comments_task: Option<Task<()>>,
+    pub related_task: Option<Task<()>>,
     pub like_task: Option<Task<()>>,
     pub images_scroll: ListState,
     pub synced_image_count: usize,
@@ -69,6 +74,9 @@ impl Default for IllustDetailState {
             comments: Arc::from([]),
             comments_next_url: None,
             comments_status: LoadStatus::Idle,
+            related: Arc::from([]),
+            related_next_url: None,
+            related_status: LoadStatus::Idle,
             right_mode: DetailRightPaneMode::Metadata,
             liked_ids: HashSet::new(),
             like_status: LikeStatus::Idle,
@@ -76,9 +84,11 @@ impl Default for IllustDetailState {
             error: None,
             generation: Generation::default(),
             comments_generation: Generation::default(),
+            related_generation: Generation::default(),
             detail_task: None,
             works_task: None,
             comments_task: None,
+            related_task: None,
             like_task: None,
             images_scroll: ListState::new(0, ListAlignment::Top, px(500.)),
             synced_image_count: 0,
@@ -118,9 +128,11 @@ impl IllustDetailState {
         self.detail_task = None;
         self.works_task = None;
         self.comments_task = None;
+        self.related_task = None;
         self.like_task = None;
         self.generation.advance();
         self.comments_generation.advance();
+        self.related_generation.advance();
         self.illust_id = None;
         self.illust = None;
         self.page_urls = Arc::from([]);
@@ -128,6 +140,9 @@ impl IllustDetailState {
         self.comments = Arc::from([]);
         self.comments_next_url = None;
         self.comments_status = LoadStatus::Idle;
+        self.related = Arc::from([]);
+        self.related_next_url = None;
+        self.related_status = LoadStatus::Idle;
         self.right_mode = DetailRightPaneMode::Metadata;
         self.like_status = LikeStatus::Idle;
         self.detail_status = LoadStatus::Idle;
@@ -149,6 +164,25 @@ impl IllustDetailState {
         }
         self.comments = Arc::from(combined);
         self.comments_next_url = page.next_url.filter(|u| !u.trim().is_empty());
+    }
+
+    pub fn append_related(&mut self, page: BookmarkPage, load_more: bool) {
+        let mut combined: Vec<PixivIllust> = if load_more {
+            self.related.to_vec()
+        } else {
+            Vec::with_capacity(page.illusts.len())
+        };
+        let mut seen: HashSet<i64> = combined.iter().map(|i| i.id).collect();
+        if let Some(current_id) = self.illust_id {
+            seen.insert(current_id);
+        }
+        for illust in page.illusts {
+            if seen.insert(illust.id) {
+                combined.push(illust);
+            }
+        }
+        self.related = Arc::from(combined);
+        self.related_next_url = page.next_url.filter(|u| !u.trim().is_empty());
     }
 }
 
@@ -186,6 +220,7 @@ impl WorkspaceView {
 
         let generation = self.detail.generation.bump();
         let comments_gen = self.detail.comments_generation.bump();
+        let related_gen = self.detail.related_generation.bump();
         self.detail.illust_id = Some(illust_id);
         self.detail.illust = None;
         self.detail.page_urls = Arc::from([]);
@@ -193,6 +228,9 @@ impl WorkspaceView {
         self.detail.comments = Arc::from([]);
         self.detail.comments_next_url = None;
         self.detail.comments_status = LoadStatus::Loading;
+        self.detail.related = Arc::from([]);
+        self.detail.related_next_url = None;
+        self.detail.related_status = LoadStatus::Loading;
         self.detail.right_mode = DetailRightPaneMode::Metadata;
         self.detail.detail_status = LoadStatus::Loading;
         self.detail.error = None;
@@ -203,6 +241,7 @@ impl WorkspaceView {
 
         let client = self.client.clone();
         let session_for_comments = session.clone();
+        let session_for_related = session.clone();
         self.detail.detail_task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
@@ -249,6 +288,14 @@ impl WorkspaceView {
             illust_id,
             None,
             comments_gen,
+            false,
+            cx,
+        );
+        self.spawn_detail_related_fetch(
+            session_for_related,
+            illust_id,
+            None,
+            related_gen,
             false,
             cx,
         );
@@ -356,6 +403,63 @@ impl WorkspaceView {
         }));
     }
 
+    pub(super) fn load_more_detail_related(&mut self, cx: &mut Context<Self>) {
+        if !self.detail.related_status.is_idle() {
+            return;
+        }
+        let Some(illust_id) = self.detail.illust_id else {
+            return;
+        };
+        let Some(next_url) = self.detail.related_next_url.clone() else {
+            return;
+        };
+        let Some(session) = self.auth.session.clone() else {
+            return;
+        };
+        let related_gen = self.detail.related_generation;
+        self.detail.related_status = LoadStatus::LoadingMore;
+        cx.notify();
+        self.spawn_detail_related_fetch(session, illust_id, Some(next_url), related_gen, true, cx);
+    }
+
+    fn spawn_detail_related_fetch(
+        &mut self,
+        session: crate::pixiv::AuthSession,
+        illust_id: i64,
+        next_url: Option<String>,
+        related_gen: Generation,
+        load_more: bool,
+        cx: &Context<Self>,
+    ) {
+        let client = self.client.clone();
+        self.detail.related_task = Some(cx.spawn(async move |this, cx| {
+            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
+                let client = client.clone();
+                let cursor = next_url.clone();
+                async move {
+                    client
+                        .illust_related_page(&token, illust_id, cursor.as_deref())
+                        .await
+                }
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if let Some(fresh) = refreshed {
+                    this.persist_refreshed_session(fresh);
+                }
+                if this.detail.related_generation != related_gen {
+                    return;
+                }
+                this.detail.related_status = LoadStatus::Idle;
+                if let Ok(page) = result {
+                    this.detail.append_related(page, load_more);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn like_current_illust(&mut self, cx: &mut Context<Self>) {
         let Some(illust_id) = self.detail.illust_id else {
             return;
@@ -398,7 +502,62 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::{DetailRightPaneMode, IllustDetailState};
-    use crate::pixiv::{CommentsPage, IllustComment, PixivUser};
+    use crate::pixiv::{BookmarkPage, CommentsPage, IllustComment, PixivIllust, PixivUser};
+
+    fn sample_illust(id: i64) -> PixivIllust {
+        PixivIllust {
+            id,
+            title: format!("Illust {id}"),
+            illust_type: "illust".to_owned(),
+            caption: String::new(),
+            create_date: String::new(),
+            page_count: 1,
+            width: 800,
+            height: 800,
+            sanity_level: 2,
+            total_view: 100,
+            total_bookmarks: 10,
+            visible: true,
+            x_restrict: 0,
+            illust_ai_type: 1,
+            is_bookmarked: false,
+            image_urls: crate::pixiv::PixivImageUrls::default(),
+            meta_single_page: crate::pixiv::PixivMetaSinglePage::default(),
+            meta_pages: Vec::new(),
+            tools: Vec::new(),
+            tags: Vec::new(),
+            user: PixivUser::default(),
+        }
+    }
+
+    #[test]
+    fn append_related_deduplicates_and_excludes_current_illust() {
+        let mut state = IllustDetailState {
+            illust_id: Some(10),
+            ..IllustDetailState::default()
+        };
+        state.append_related(
+            BookmarkPage {
+                illusts: vec![sample_illust(10), sample_illust(20), sample_illust(30)],
+                next_url: Some("https://app-api.pixiv.net/v2/illust/related?offset=30".to_owned()),
+            },
+            false,
+        );
+        let ids: Vec<i64> = state.related.iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![20, 30]);
+        assert!(state.related_next_url.is_some());
+
+        state.append_related(
+            BookmarkPage {
+                illusts: vec![sample_illust(30), sample_illust(40)],
+                next_url: None,
+            },
+            true,
+        );
+        let ids: Vec<i64> = state.related.iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![20, 30, 40]);
+        assert!(state.related_next_url.is_none());
+    }
 
     #[test]
     fn toggling_metadata_and_comments_mode_preserves_state() {
