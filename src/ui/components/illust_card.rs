@@ -26,6 +26,7 @@ pub struct CardData {
     pub square_medium_url: String,
     pub page_count: i64,
     pub x_restrict: i64,
+    pub is_ai: bool,
     pub is_bookmarked: bool,
     pub artist_id: Option<i64>,
     pub artist_name: Option<String>,
@@ -41,6 +42,7 @@ impl CardData {
             square_medium_url: card.square_medium_url.clone(),
             page_count: card.page_count,
             x_restrict: card.x_restrict,
+            is_ai: card.illust_ai_type == 2,
             is_bookmarked: true,
             artist_id: None,
             artist_name: None,
@@ -61,6 +63,7 @@ impl CardData {
             square_medium_url: thumb,
             page_count: illust.page_count,
             x_restrict: illust.x_restrict,
+            is_ai: illust.illust_ai_type == 2,
             is_bookmarked: illust.is_bookmarked,
             artist_id: Some(illust.user.id),
             artist_name: Some(illust.user.name.clone()),
@@ -158,6 +161,57 @@ fn render_overlay_action(
     }
 }
 
+fn render_image_badges(data: &CardData, cx: &Context<WorkspaceView>) -> AnyElement {
+    h_flex()
+        .absolute()
+        .top_1p5()
+        .right_1p5()
+        .gap_1()
+        .when(data.is_ai, |badges| {
+            badges.child(
+                div()
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(cx.theme().warning.opacity(0.9))
+                    .text_xs()
+                    .text_color(cx.theme().warning_foreground)
+                    .child("AI"),
+            )
+        })
+        .when(data.x_restrict > 0, |badges| {
+            badges.child(
+                div()
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(cx.theme().danger.opacity(0.9))
+                    .text_xs()
+                    .text_color(cx.theme().danger_foreground)
+                    .child(if data.x_restrict >= 2 {
+                        "R-18G"
+                    } else {
+                        "R-18"
+                    }),
+            )
+        })
+        .when(data.page_count > 1, |badges| {
+            badges.child(
+                h_flex()
+                    .px_1p5()
+                    .py_0p5()
+                    .gap_0p5()
+                    .items_center()
+                    .rounded_sm()
+                    .bg(cx.theme().background.opacity(0.8))
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(data.page_count.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
 fn render_image_box(
     data: &CardData,
     tile_px: f32,
@@ -216,45 +270,10 @@ fn render_image_box(
                     .child(format!("#{rank}")),
             )
         })
-        .when(data.page_count > 1 || data.x_restrict > 0, |box_el| {
-            box_el.child(
-                h_flex()
-                    .absolute()
-                    .top_1p5()
-                    .right_1p5()
-                    .gap_1()
-                    .when(data.x_restrict > 0, |badges| {
-                        badges.child(
-                            div()
-                                .px_1()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(cx.theme().danger.opacity(0.9))
-                                .text_xs()
-                                .text_color(cx.theme().danger_foreground)
-                                .child(if data.x_restrict >= 2 {
-                                    "R-18G"
-                                } else {
-                                    "R-18"
-                                }),
-                        )
-                    })
-                    .when(data.page_count > 1, |badges| {
-                        badges.child(
-                            h_flex()
-                                .px_1p5()
-                                .py_0p5()
-                                .gap_0p5()
-                                .items_center()
-                                .rounded_sm()
-                                .bg(cx.theme().background.opacity(0.8))
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child(data.page_count.to_string()),
-                        )
-                    }),
-            )
-        })
+        .when(
+            data.page_count > 1 || data.x_restrict > 0 || data.is_ai,
+            |box_el| box_el.child(render_image_badges(data, cx)),
+        )
         .child(div().absolute().bottom_1p5().right_1p5().child(overlay_btn))
         .into_any_element()
 }

@@ -247,7 +247,11 @@ impl WorkspaceView {
                     .text_color(cx.theme().danger_foreground)
                     .text_xs()
                     .font_semibold()
-                    .child("R-18"),
+                    .child(if illust.x_restrict >= 2 {
+                        "R-18G"
+                    } else {
+                        "R-18"
+                    }),
             );
         }
         if illust.illust_ai_type == 2 {
@@ -256,10 +260,11 @@ impl WorkspaceView {
                     .px_1p5()
                     .py_0p5()
                     .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
-                    .text_color(cx.theme().foreground)
+                    .bg(cx.theme().warning)
+                    .text_color(cx.theme().warning_foreground)
                     .text_xs()
-                    .child("AI-generated"),
+                    .font_semibold()
+                    .child("AI"),
             );
         }
         row.into_any_element()
