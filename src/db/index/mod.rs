@@ -3,15 +3,16 @@
 //! Exploits Pixiv's hard cap of <= 20 tags per artwork (<= 10 illust + <= 10 user)
 //! by packing deduplicated `u32` tag IDs into a flat CSR slice, pre-sorting all
 //! 5 sort orders, and using a compact bitset for fast posting-list intersection.
+mod load;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use turso::Connection;
 
-use super::index_load::{build_sort_orders, load_illusts, load_tag_links, load_tags};
-use super::types::{
-    DbError, FilterState, IllustCard, SortOrder, TagFilterState, TagRow, WorkspaceQueryResult,
-};
+use self::load::{build_sort_orders, load_illusts, load_tag_links, load_tags};
+use super::filter::{FilterState, SortOrder, TagFilterState};
+use super::models::{DbError, IllustCard, TagRow, WorkspaceQueryResult};
 
 /// Tag metadata stored once inside [`BookmarkIndex`].
 #[derive(Clone, Debug, PartialEq, Eq)]

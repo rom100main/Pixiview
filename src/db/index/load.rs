@@ -1,11 +1,11 @@
-//! Turso loaders and pre-sorted index builders for [`super::index::BookmarkIndex`].
+//! Turso loaders and pre-sorted index builders for [`super::BookmarkIndex`].
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use turso::Connection;
 
-use super::index::{IndexedIllust, IndexedTagMeta};
-use super::types::{DbError, IllustCard};
+use super::super::models::{DbError, IllustCard};
+use super::{IndexedIllust, IndexedTagMeta};
 
 pub async fn load_tags(
     conn: &Connection,

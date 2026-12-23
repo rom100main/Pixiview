@@ -3,7 +3,8 @@ use std::collections::HashSet;
 
 use turso::{Connection, Value, params_from_iter};
 
-use super::types::{DbError, UpsertBookmark, UpsertFollowedArtist, UpsertTag};
+use super::BookmarkStore;
+use super::models::{DbError, UpsertBookmark, UpsertFollowedArtist, UpsertTag};
 
 fn build_search_text(title: &str, caption: &str, user_name: &str, user_account: &str) -> String {
     let mut text = String::with_capacity(
@@ -339,4 +340,245 @@ pub async fn replace_followed_artists_inner(
         .map_err(|error| DbError::Query(error.to_string()))?;
     }
     Ok(())
+}
+
+impl BookmarkStore {
+    /// Transactionally upserts a batch of bookmarked illustrations, their artists, and tags.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if any SQL statement fails (transaction is rolled back).
+    pub async fn upsert_bookmarks(&self, items: &[UpsertBookmark]) -> Result<(), DbError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let result = upsert_bookmarks_inner(&conn, items).await;
+        match result {
+            Ok(()) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Persists a metadata key/value pair into `sync_state`.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn set_sync_state(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes a metadata key from `sync_state`.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_sync_state(&self, key: &str) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM sync_state WHERE key = ?1", [key])
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Clears all cached bookmarks, artists, tags, and sync markers (used on account switch).
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if clearing fails.
+    pub async fn clear_all_bookmarks(&self) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let statements = [
+            "DELETE FROM illust_tags",
+            "DELETE FROM illusts",
+            "DELETE FROM tags",
+            "DELETE FROM users",
+            "DELETE FROM followed_artists",
+            "DELETE FROM sync_state",
+        ];
+        for sql in statements {
+            if let Err(error) = conn.execute(sql, ()).await {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                return Err(DbError::Query(error.to_string()));
+            }
+        }
+        conn.execute("COMMIT", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Updates user-added bookmark tags (`from_bookmark = 1`) for a batch of illustrations,
+    /// returning how many illustrations changed while preserving illustration-owned tags.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if the transaction fails.
+    pub async fn upsert_user_bookmark_tags_batch(
+        &self,
+        entries: &[(i64, Vec<String>)],
+    ) -> Result<usize, DbError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let result = upsert_user_bookmark_tags_batch_inner(&conn, entries).await;
+        match result {
+            Ok(changed) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(changed)
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Replaces the cached list of followed artists transactionally.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if the transaction fails.
+    pub async fn replace_followed_artists(
+        &self,
+        artists: &[UpsertFollowedArtist],
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+
+        let result = replace_followed_artists_inner(&conn, artists).await;
+        match result {
+            Ok(()) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Inserts or updates a single followed artist row in local cache.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn upsert_followed_artist(
+        &self,
+        artist: &UpsertFollowedArtist,
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        let restrict = if artist.private { "private" } else { "public" };
+        conn.execute(
+            "INSERT INTO followed_artists (user_id, name, account, profile_image_url, restrict, follow_order) \
+             VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT MAX(follow_order) FROM followed_artists), 0) + 1) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                name = excluded.name, \
+                account = excluded.account, \
+                profile_image_url = COALESCE(excluded.profile_image_url, followed_artists.profile_image_url), \
+                restrict = excluded.restrict",
+            (
+                artist.user_id,
+                artist.name.as_str(),
+                artist.account.as_str(),
+                artist.profile_image_url.as_deref(),
+                restrict,
+            ),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes a single artist from the local `followed_artists` cache.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_followed_artist(&self, user_id: i64) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM followed_artists WHERE user_id = ?1", [user_id])
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes a single illustration and its tag links from the local bookmark store.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn delete_bookmark(&self, illust_id: i64) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let r1 = conn
+            .execute("DELETE FROM illust_tags WHERE illust_id = ?1", [illust_id])
+            .await;
+        let r2 = if r1.is_ok() {
+            conn.execute("DELETE FROM illusts WHERE id = ?1", [illust_id])
+                .await
+        } else {
+            r1
+        };
+        match r2 {
+            Ok(_) => {
+                conn.execute("COMMIT", ())
+                    .await
+                    .map_err(|error| DbError::Query(error.to_string()))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = conn.execute("ROLLBACK", ()).await;
+                Err(DbError::Query(error.to_string()))
+            }
+        }
+    }
+
+    /// Updates `bookmark_private` for a locally stored illustration.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Query`] if execution fails.
+    pub async fn set_bookmark_visibility(
+        &self,
+        illust_id: i64,
+        private: bool,
+    ) -> Result<(), DbError> {
+        let conn = self.connect()?;
+        conn.execute(
+            "UPDATE illusts SET bookmark_private = ?1 WHERE id = ?2",
+            (i64::from(private), illust_id),
+        )
+        .await
+        .map_err(|error| DbError::Query(error.to_string()))?;
+        Ok(())
+    }
 }
