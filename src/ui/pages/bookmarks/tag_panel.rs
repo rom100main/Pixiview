@@ -18,16 +18,15 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
-use super::{CHIP_ROW_HEIGHT_PX, truncate_chip_label};
+use super::{BookmarksView, CHIP_ROW_HEIGHT_PX, truncate_chip_label};
 use crate::db::{IndexedTagEntry, IndexedTagMeta, TagFilterState};
-use crate::ui::WorkspaceView;
 
 const MAX_TAG_CHIP_CHARS: usize = 24;
 
-impl WorkspaceView {
+impl BookmarksView {
     fn render_active_tag_chips(&self, cx: &Context<Self>) -> AnyElement {
-        let include = &self.browse.filter.include_tags;
-        let exclude = &self.browse.filter.exclude_tags;
+        let include = &self.filter.include_tags;
+        let exclude = &self.filter.exclude_tags;
 
         let mut bar = h_flex()
             .id("active-tag-chips-bar")
@@ -182,7 +181,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_tag_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let tag_count = self.browse.visible_tags.len();
+        let tag_count = self.visible_tags.len();
 
         let list_body = if tag_count == 0 {
             h_flex()
@@ -207,7 +206,7 @@ impl WorkspaceView {
                             };
                             range
                                 .filter_map(|ix| {
-                                    let entry = *this.browse.visible_tags.get(ix)?;
+                                    let entry = *this.visible_tags.get(ix)?;
                                     let meta = index.tag(entry.tag_idx)?;
                                     Some(Self::render_tag_row(ix, meta, entry, cx))
                                 })

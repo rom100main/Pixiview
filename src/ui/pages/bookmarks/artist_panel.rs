@@ -19,13 +19,12 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px, rems, uniform_list,
 };
 
-use super::{CHIP_ROW_HEIGHT_PX, truncate_chip_label};
+use super::{BookmarksView, CHIP_ROW_HEIGHT_PX, truncate_chip_label};
 use crate::db::{IndexedArtistEntry, IndexedArtistMeta, TagFilterState};
-use crate::ui::WorkspaceView;
 
 const MAX_ARTIST_CHIP_CHARS: usize = 24;
 
-impl WorkspaceView {
+impl BookmarksView {
     fn artist_chip_label(&self, user_id: i64, cx: &Context<Self>) -> String {
         self.services
             .read(cx)
@@ -39,8 +38,8 @@ impl WorkspaceView {
     }
 
     fn render_active_artist_chips(&self, cx: &Context<Self>) -> AnyElement {
-        let include = &self.browse.filter.include_artists;
-        let exclude = &self.browse.filter.exclude_artists;
+        let include = &self.filter.include_artists;
+        let exclude = &self.filter.exclude_artists;
 
         let mut bar = h_flex()
             .id("active-artist-chips-bar")
@@ -193,7 +192,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_artist_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let artist_count = self.browse.visible_artists.len();
+        let artist_count = self.visible_artists.len();
 
         let list_body = if artist_count == 0 {
             h_flex()
@@ -218,7 +217,7 @@ impl WorkspaceView {
                             };
                             range
                                 .filter_map(|ix| {
-                                    let entry = *this.browse.visible_artists.get(ix)?;
+                                    let entry = *this.visible_artists.get(ix)?;
                                     let meta = index.artist(entry.artist_idx)?;
                                     Some(Self::render_artist_row(ix, meta, entry, cx))
                                 })

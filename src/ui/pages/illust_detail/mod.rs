@@ -16,7 +16,7 @@ use crate::pixiv::{
     save_pixiv_images_to_downloads,
 };
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
-use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::components::remote_feed::{FeedKind, fetch_with_session_refresh};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
 use crate::ui::pages::search::SearchTab;
@@ -268,42 +268,16 @@ impl WorkspaceView {
             .map(|p| Self::context_from_illusts(&p.illusts))
     }
 
-    fn capture_bookmarks_context(
-        &self,
-        illust_id: i64,
-        cx: &Context<Self>,
-    ) -> Option<Arc<[ContextIllustItem]>> {
-        let index = self.services.read(cx).index.clone()?;
-        let indices = &self.browse.illust_indices;
-        let pos = indices
-            .iter()
-            .position(|&idx| index.illust(idx).is_some_and(|c| c.id == illust_id))?;
-        let start = pos.saturating_sub(500);
-        let end = pos.saturating_add(501).min(indices.len());
-        let slice = indices.get(start..end)?;
-        let items: Vec<ContextIllustItem> = slice
-            .iter()
-            .filter_map(|&idx| {
-                let card = index.illust(idx)?;
-                Some(ContextIllustItem {
-                    id: card.id,
-                    thumb_url: card.square_medium_url.clone(),
-                })
-            })
-            .collect();
-        Some(Arc::from(items))
-    }
-
     fn capture_detail_context_for_active_page(
         &self,
         illust_id: i64,
         cx: &Context<Self>,
     ) -> Option<Arc<[ContextIllustItem]>> {
         match self.nav.page {
-            Page::Bookmarks => self.capture_bookmarks_context(illust_id, cx),
-            Page::Home => Some(Self::context_from_illusts(&self.feeds.home.items)),
-            Page::Rankings => Some(Self::context_from_illusts(&self.feeds.rankings.items)),
-            Page::Feed => Some(Self::context_from_illusts(&self.feeds.feed.items)),
+            Page::Bookmarks => self.bookmarks.read(cx).capture_context(illust_id, cx),
+            Page::Home => Some(self.feeds.read(cx).context_list(FeedKind::Home)),
+            Page::Rankings => Some(self.feeds.read(cx).context_list(FeedKind::Rankings)),
+            Page::Feed => Some(self.feeds.read(cx).context_list(FeedKind::Feed)),
             Page::Search => match self.search.tab {
                 SearchTab::Illustrations => {
                     if self.search.query.word.trim().is_empty() {

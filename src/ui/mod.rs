@@ -15,40 +15,39 @@ mod sync;
 pub use self::keyboard::init_shortcuts;
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use gpui_kit::component::{
-    IndexPath,
-    input::{InputEvent, InputState},
-    select::{SelectEvent, SelectState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListOffset, ListState,
-    Subscription, Task, UniformListScrollHandle, Window, px,
+    AppContext as _, Context, Entity, FocusHandle, Subscription, UniformListScrollHandle, Window,
 };
 
 use self::components::artist_row::ArtistRowActions;
 use self::components::illust_card::CardActions;
-use self::components::remote_feed::{FeedKind, RemoteFeeds};
-use self::events::AppEvent;
+use self::components::remote_feed::FeedKind;
+use self::events::{AppEvent, NavEvent};
 use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
 use self::keyboard::KeyboardNavigation;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileState;
+use self::pages::bookmarks::BookmarksView;
+use self::pages::feeds::FeedsView;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
 use self::pages::search::{SearchControls, SearchState};
-use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
 use self::services::AppServices;
-use crate::db::{BookmarkStore, FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder};
+use crate::db::BookmarkStore;
 use crate::pixiv::{AuthSession, PixivClient, PixivIllust};
 
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(30);
 /// Left sidebar width (`w_56` = 14rem = 224px).
 const LEFT_SIDEBAR_PX: f32 = 224.0;
 /// Right favorites-editor sidebar width (`w_64` = 16rem = 256px).
 const RIGHT_SIDEBAR_PX: f32 = 256.0;
 /// Symmetric `px_4` left + right padding (16px each) inside the central pane.
 const GRID_HORIZONTAL_PADDING_PX: f32 = 32.0;
+
+pub(in crate::ui) fn central_available_width(window: &Window) -> f32 {
+    let viewport_width: f32 = window.viewport_size().width.into();
+    (viewport_width - LEFT_SIDEBAR_PX - RIGHT_SIDEBAR_PX - GRID_HORIZONTAL_PADDING_PX).max(0.0)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Generation(pub u64);
@@ -81,57 +80,22 @@ impl Default for NavState {
     }
 }
 
-struct BrowseState {
-    filter: FilterState,
-    illust_indices: Arc<[u32]>,
-    unfiltered_tags: Arc<[IndexedTagEntry]>,
-    visible_tags: Arc<[IndexedTagEntry]>,
-    unfiltered_artists: Arc<[IndexedArtistEntry]>,
-    visible_artists: Arc<[IndexedArtistEntry]>,
-    total_count: usize,
-    search_debounce_task: Option<Task<()>>,
-}
-
-impl Default for BrowseState {
-    fn default() -> Self {
-        Self {
-            filter: FilterState::default(),
-            illust_indices: Arc::from([]),
-            unfiltered_tags: Arc::from([]),
-            visible_tags: Arc::from([]),
-            unfiltered_artists: Arc::from([]),
-            visible_artists: Arc::from([]),
-            total_count: 0,
-            search_debounce_task: None,
-        }
-    }
-}
-
 /// Root desktop view for Pixiview.
 pub struct WorkspaceView {
     services: Entity<AppServices>,
     nav: NavState,
     keyboard: KeyboardNavigation,
-    browse: BrowseState,
-    feeds: RemoteFeeds,
+    feeds: Entity<FeedsView>,
+    bookmarks: Entity<BookmarksView>,
     search: SearchState,
     search_controls: SearchControls,
     detail: IllustDetailState,
     artist: ArtistProfileState,
     editor: Entity<BookmarkEditorView>,
     global_search_input: Entity<InputState>,
-    search_input: Entity<InputState>,
-    tag_search_input: Entity<InputState>,
-    artist_search_input: Entity<InputState>,
-    sort_select: Entity<SelectState<Vec<&'static str>>>,
     following_scroll: UniformListScrollHandle,
-    tag_list_scroll: UniformListScrollHandle,
-    artist_list_scroll: UniformListScrollHandle,
-    content_scroll: ListState,
     keyboard_focus: FocusHandle,
     lightbox_focus: FocusHandle,
-    synced_grid_rows: usize,
-    last_tile_px: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -169,47 +133,25 @@ impl WorkspaceView {
         let window_handle = window.window_handle();
         let services = cx.new(|_| AppServices::new(client, store, window_handle));
         let services_sub = cx.subscribe(&services, Self::on_app_event);
+        let feeds = cx.new(|cx| FeedsView::new(services.clone(), cx));
+        let feeds_sub = cx.subscribe_in(&feeds, window, Self::on_nav_event);
+        let bookmarks = cx.new(|cx| BookmarksView::new(services.clone(), window, cx));
+        let bookmarks_sub = cx.subscribe_in(&bookmarks, window, Self::on_nav_event);
         let editor = cx.new(|cx| BookmarkEditorView::new(services.clone(), window, cx));
         let editor_sub = cx.subscribe_in(&editor, window, Self::on_editor_event);
 
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search Pixiv illustrations or artists…")
         });
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search bookmarks (title, artist, caption, tags)…")
-        });
-        let tag_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter tags (Japanese or English)…")
-        });
-        let artist_search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter artists…"));
-
-        let sort_labels: Vec<&'static str> =
-            SortOrder::ALL.iter().map(|sort| sort.label()).collect();
-        let sort_select =
-            cx.new(|cx| SelectState::new(sort_labels, Some(IndexPath::default()), window, cx));
-
         let global_search_sub =
             cx.subscribe_in(&global_search_input, window, Self::on_global_search_event);
-        let search_sub = cx.subscribe_in(&search_input, window, Self::on_search_input_event);
-        let tag_search_sub =
-            cx.subscribe_in(&tag_search_input, window, Self::on_tag_search_input_event);
-        let artist_search_sub = cx.subscribe_in(
-            &artist_search_input,
-            window,
-            Self::on_artist_search_input_event,
-        );
-        let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
         let (search_controls, search_subs) = SearchControls::new(window, cx);
         let mut subscriptions = vec![
             services_sub,
+            feeds_sub,
+            bookmarks_sub,
             editor_sub,
             global_search_sub,
-            search_sub,
-            tag_search_sub,
-            artist_search_sub,
-            sort_sub,
         ];
         subscriptions.extend(search_subs);
 
@@ -217,26 +159,17 @@ impl WorkspaceView {
             services,
             nav: NavState::default(),
             keyboard: KeyboardNavigation::default(),
-            browse: BrowseState::default(),
-            feeds: RemoteFeeds::default(),
+            feeds,
+            bookmarks,
             search: SearchState::default(),
             search_controls,
             detail: IllustDetailState::default(),
             artist: ArtistProfileState::default(),
             editor,
             global_search_input,
-            search_input,
-            tag_search_input,
-            artist_search_input,
-            sort_select,
             following_scroll: UniformListScrollHandle::new(),
-            tag_list_scroll: UniformListScrollHandle::new(),
-            artist_list_scroll: UniformListScrollHandle::new(),
-            content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
             keyboard_focus: cx.focus_handle(),
             lightbox_focus: cx.focus_handle(),
-            synced_grid_rows: 0,
-            last_tile_px: 150.0,
             _subscriptions: subscriptions,
         }
     }
@@ -253,19 +186,17 @@ impl WorkspaceView {
                 cx.notify();
             }
             AppEvent::SessionSignedOut => {
-                self.browse.search_debounce_task = None;
-                self.feeds.clear_all();
                 self.search.clear();
                 self.detail.clear();
                 self.artist.clear();
                 self.nav.history.clear();
                 cx.notify();
             }
-            AppEvent::SessionUpdated | AppEvent::SyncUpdated | AppEvent::ArtistFollowMutated => {
+            AppEvent::SessionUpdated
+            | AppEvent::SyncUpdated
+            | AppEvent::IndexReloaded
+            | AppEvent::ArtistFollowMutated => {
                 cx.notify();
-            }
-            AppEvent::IndexReloaded => {
-                self.apply_grid_filter(false, cx);
             }
             AppEvent::BookmarkMutated {
                 illust_id,
@@ -273,6 +204,45 @@ impl WorkspaceView {
             } => {
                 self.set_remote_bookmarked_flag(*illust_id, *bookmarked);
                 cx.notify();
+            }
+        }
+    }
+
+    fn on_nav_event<V: 'static>(
+        &mut self,
+        _source: &Entity<V>,
+        event: &NavEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            NavEvent::OpenPage {
+                page,
+                detail_context,
+            } => {
+                self.navigate_to_with_detail_context(page.clone(), detail_context.clone(), cx);
+            }
+            NavEvent::OpenSearchTag(tag) => {
+                self.open_search_tag(tag, window, cx);
+            }
+            NavEvent::OpenBookmarkEditor {
+                illust_id,
+                cached,
+                add_if_unbookmarked,
+            } => {
+                let cached = cached
+                    .as_deref()
+                    .cloned()
+                    .or_else(|| self.find_cached_illust(*illust_id, cx));
+                if *add_if_unbookmarked {
+                    self.set_remote_bookmarked_flag(*illust_id, true);
+                }
+                self.editor.update(cx, |editor, cx| {
+                    editor.load(*illust_id, cached, *add_if_unbookmarked, cx);
+                });
+            }
+            NavEvent::FocusShellKeyboard => {
+                window.focus(&self.keyboard_focus, cx);
             }
         }
     }
@@ -309,16 +279,16 @@ impl WorkspaceView {
             .is_illust_bookmarked(illust_id, api_hint)
     }
 
-    fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+    fn find_cached_illust(&self, illust_id: i64, cx: &Context<Self>) -> Option<PixivIllust> {
         if let Some(detail) = &self.detail.illust
             && detail.id == illust_id
         {
             return Some(detail.clone());
         }
+        if let Some(found) = self.feeds.read(cx).find_cached_illust(illust_id) {
+            return Some(found);
+        }
         for slice in [
-            &self.feeds.home.items,
-            &self.feeds.rankings.items,
-            &self.feeds.feed.items,
             &self.search.illusts.items,
             &self.detail.related.items,
             &self.artist.illusts.items,
@@ -339,9 +309,6 @@ impl WorkspaceView {
             detail.is_bookmarked = bookmarked;
         }
         for feed in [
-            &mut self.feeds.home,
-            &mut self.feeds.rankings,
-            &mut self.feeds.feed,
             &mut self.artist.illusts,
             &mut self.artist.manga,
             &mut self.artist.bookmarks,
@@ -365,7 +332,7 @@ impl WorkspaceView {
         illust_id: i64,
         cx: &mut Context<Self>,
     ) {
-        let cached = self.find_cached_illust(illust_id);
+        let cached = self.find_cached_illust(illust_id, cx);
         self.editor
             .update(cx, |editor, cx| editor.load(illust_id, cached, false, cx));
     }
@@ -377,10 +344,15 @@ impl WorkspaceView {
         illust_id: i64,
         cx: &mut Context<Self>,
     ) {
-        let cached = self.find_cached_illust(illust_id);
+        let cached = self.find_cached_illust(illust_id, cx);
         let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
         if needs_add {
             self.set_remote_bookmarked_flag(illust_id, true);
+            self.feeds.update(cx, |feeds, cx| {
+                if feeds.set_bookmarked_flag(illust_id, true) {
+                    cx.notify();
+                }
+            });
         }
         self.editor.update(cx, |editor, cx| {
             editor.load(illust_id, cached, needs_add, cx);
@@ -400,15 +372,6 @@ impl WorkspaceView {
     pub fn sign_out(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.services
             .update(cx, |services, cx| services.sign_out(window, cx));
-    }
-
-    pub fn start_sync(&self, cx: &mut Context<Self>) {
-        self.services.update(cx, AppServices::start_sync);
-    }
-
-    pub fn schedule_index_reload(&self, cx: &mut Context<Self>) {
-        self.services
-            .update(cx, |services, cx| services.schedule_index_reload(cx));
     }
 
     pub(in crate::ui) fn session(&self, cx: &Context<Self>) -> Option<AuthSession> {
@@ -477,10 +440,17 @@ impl WorkspaceView {
         self.dismiss_autocomplete(cx);
         self.close_detail_lightbox(cx);
         self.keyboard.clear_content_cursor();
+        self.sync_child_focus(cx);
         match self.nav.page {
-            Page::Home => self.ensure_feed_loaded(FeedKind::Home, cx),
-            Page::Rankings => self.ensure_feed_loaded(FeedKind::Rankings, cx),
-            Page::Feed => self.ensure_feed_loaded(FeedKind::Feed, cx),
+            Page::Home => self
+                .feeds
+                .update(cx, |feeds, cx| feeds.activate(FeedKind::Home, cx)),
+            Page::Rankings => self
+                .feeds
+                .update(cx, |feeds, cx| feeds.activate(FeedKind::Rankings, cx)),
+            Page::Feed => self
+                .feeds
+                .update(cx, |feeds, cx| feeds.activate(FeedKind::Feed, cx)),
             Page::Search => {
                 if self.nav.global_query.trim().is_empty() {
                     self.ensure_trending_loaded(cx);
@@ -552,202 +522,7 @@ impl WorkspaceView {
         }
     }
 
-    fn on_search_input_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = input.read(cx).value().to_string();
-        match event {
-            InputEvent::Change => {
-                self.browse.search_debounce_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.browse.filter.search_query != value {
-                            this.browse.filter.search_query = value;
-                            this.on_filter_changed(cx);
-                        }
-                    });
-                }));
-            }
-            InputEvent::PressEnter { .. } => {
-                self.browse.search_debounce_task = None;
-                if self.browse.filter.search_query != value {
-                    self.browse.filter.search_query = value;
-                    self.on_filter_changed(cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn on_tag_search_input_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-            let value = input.read(cx).value().to_string();
-            if self.browse.filter.tag_search_query != value {
-                self.browse.filter.tag_search_query = value;
-                self.apply_tag_search(cx);
-            }
-        }
-    }
-
-    fn on_artist_search_input_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-            let value = input.read(cx).value().to_string();
-            if self.browse.filter.artist_search_query != value {
-                self.browse.filter.artist_search_query = value;
-                self.apply_artist_search(cx);
-            }
-        }
-    }
-
-    fn on_sort_select_event(
-        &mut self,
-        _select: &Entity<SelectState<Vec<&'static str>>>,
-        event: &SelectEvent<Vec<&'static str>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&sort) = SortOrder::ALL.iter().find(|sort| sort.label() == *label)
-            && self.browse.filter.sort != sort
-        {
-            self.browse.filter.sort = sort;
-            self.apply_sort_only(cx);
-        }
-    }
-
     pub(super) fn central_available_width(window: &Window) -> f32 {
-        let viewport_width: f32 = window.viewport_size().width.into();
-        (viewport_width - LEFT_SIDEBAR_PX - RIGHT_SIDEBAR_PX - GRID_HORIZONTAL_PADDING_PX).max(0.0)
-    }
-
-    pub(super) fn sync_content_list(&mut self, window: &Window) {
-        let available_width = Self::central_available_width(window);
-        let tile_px = compute_tile_px(available_width, GRID_GAP_PX);
-        let row_count = grid_row_count(self.browse.illust_indices.len());
-        let tile_changed = (tile_px - self.last_tile_px).abs() >= 0.5;
-
-        sync_list_rows(
-            &self.content_scroll,
-            1,
-            &mut self.synced_grid_rows,
-            row_count,
-            tile_changed,
-        );
-        if tile_changed {
-            self.last_tile_px = tile_px;
-        }
-    }
-
-    pub(super) fn apply_tag_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.services.read(cx).index.clone() {
-            self.browse.visible_tags = index.filter_tags(
-                &self.browse.unfiltered_tags,
-                &self.browse.filter.tag_search_query,
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn apply_artist_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.services.read(cx).index.clone() {
-            self.browse.visible_artists = index.filter_artists(
-                &self.browse.unfiltered_artists,
-                &self.browse.filter.artist_search_query,
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn apply_sort_only(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.services.read(cx).index.clone() {
-            self.browse.illust_indices = index.query_illusts_only(&self.browse.filter);
-            self.browse.total_count = self.browse.illust_indices.len();
-            self.content_scroll.scroll_to(ListOffset::default());
-        } else {
-            self.schedule_index_reload(cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn apply_grid_filter(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
-        if let Some(index) = self.services.read(cx).index.clone() {
-            let result = index.query(&self.browse.filter);
-            self.browse.illust_indices = result.illust_indices;
-            self.browse.total_count = self.browse.illust_indices.len();
-            self.browse.unfiltered_tags = result.unfiltered_tags;
-            self.browse.visible_tags = index.filter_tags(
-                &self.browse.unfiltered_tags,
-                &self.browse.filter.tag_search_query,
-            );
-            self.browse.unfiltered_artists = result.unfiltered_artists;
-            self.browse.visible_artists = index.filter_artists(
-                &self.browse.unfiltered_artists,
-                &self.browse.filter.artist_search_query,
-            );
-            if reset_scroll {
-                self.content_scroll.scroll_to(ListOffset::default());
-            }
-        } else {
-            self.schedule_index_reload(cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn on_filter_changed(&mut self, cx: &mut Context<Self>) {
-        self.apply_grid_filter(true, cx);
-    }
-
-    pub(super) fn toggle_include_tag(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.browse.filter.toggle_include_tag(name);
-        self.on_filter_changed(cx);
-    }
-
-    pub(super) fn toggle_exclude_tag(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.browse.filter.toggle_exclude_tag(name);
-        self.on_filter_changed(cx);
-    }
-
-    pub(super) fn toggle_include_artist(&mut self, user_id: i64, cx: &mut Context<Self>) {
-        self.browse.filter.toggle_include_artist(user_id);
-        self.on_filter_changed(cx);
-    }
-
-    pub(super) fn toggle_exclude_artist(&mut self, user_id: i64, cx: &mut Context<Self>) {
-        self.browse.filter.toggle_exclude_artist(user_id);
-        self.on_filter_changed(cx);
-    }
-
-    /// Resets all search, sort, checkbox, tag, and artist filters back to defaults.
-    pub fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.browse.search_debounce_task = None;
-        self.browse.filter.reset();
-        self.search_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.tag_search_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.artist_search_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.sort_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::default()), window, cx);
-        });
-        self.on_filter_changed(cx);
+        central_available_width(window)
     }
 }

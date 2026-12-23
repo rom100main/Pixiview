@@ -1,4 +1,6 @@
-//! Home (Discovery), Rankings (14 regular + R-18 tabs), and Following Feed pages.
+//! Home (Discovery), Rankings (14 regular + R-18 tabs), and Following Feed GPUI entity.
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
@@ -13,17 +15,316 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, list, px,
+    AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div, list, px,
 };
 
-use crate::pixiv::{FollowRestrict, RankingMode};
-use crate::ui::WorkspaceView;
-use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
-use crate::ui::components::remote_feed::FeedKind;
-use crate::ui::keyboard::KeyboardRegion;
+use crate::pixiv::{FollowRestrict, PixivIllust, RankingMode};
+use crate::ui::central_available_width;
+use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, render_illust_card};
+use crate::ui::components::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
+use crate::ui::events::{AppEvent, NavEvent};
+use crate::ui::navigation::Page;
+use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
+use crate::ui::services::AppServices;
 
-impl WorkspaceView {
+/// Standalone GPUI entity managing Home, Rankings, and Following feeds.
+pub struct FeedsView {
+    services: Entity<AppServices>,
+    active_kind: FeedKind,
+    feeds: RemoteFeeds,
+    focused_index: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<NavEvent> for FeedsView {}
+
+impl FeedsView {
+    const CARD_ACTIONS: CardActions<Self> = CardActions {
+        open_illust: |this, illust_id, _, cx| {
+            let context = this.context_list(this.active_kind);
+            cx.emit(NavEvent::OpenPage {
+                page: Page::IllustDetail(illust_id),
+                detail_context: Some(context),
+            });
+        },
+        open_artist: |_, artist_id, _, cx| {
+            cx.emit(NavEvent::OpenPage {
+                page: Page::Artist(artist_id),
+                detail_context: None,
+            });
+        },
+        favorite: |this, illust_id, _, cx| {
+            let cached = this.find_cached_illust(illust_id);
+            let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
+            if add_if_unbookmarked {
+                this.set_bookmarked_flag(illust_id, true);
+                cx.notify();
+            }
+            cx.emit(NavEvent::OpenBookmarkEditor {
+                illust_id,
+                cached: cached.map(Box::new),
+                add_if_unbookmarked,
+            });
+        },
+        edit: |this, illust_id, _, cx| {
+            let cached = this.find_cached_illust(illust_id);
+            cx.emit(NavEvent::OpenBookmarkEditor {
+                illust_id,
+                cached: cached.map(Box::new),
+                add_if_unbookmarked: false,
+            });
+        },
+    };
+
+    #[must_use]
+    pub fn new(services: Entity<AppServices>, cx: &mut Context<Self>) -> Self {
+        let services_sub = cx.subscribe(&services, Self::on_app_event);
+        Self {
+            services,
+            active_kind: FeedKind::Home,
+            feeds: RemoteFeeds::default(),
+            focused_index: None,
+            _subscriptions: vec![services_sub],
+        }
+    }
+
+    fn on_app_event(
+        &mut self,
+        _services: Entity<AppServices>,
+        event: &AppEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AppEvent::SessionSignedOut => {
+                self.feeds.clear_all();
+                self.focused_index = None;
+                cx.notify();
+            }
+            AppEvent::BookmarkMutated {
+                illust_id,
+                bookmarked,
+            } if self.set_bookmarked_flag(*illust_id, *bookmarked) => {
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) -> bool {
+        let a = self.feeds.home.set_bookmarked_flag(illust_id, bookmarked);
+        let b = self
+            .feeds
+            .rankings
+            .set_bookmarked_flag(illust_id, bookmarked);
+        let c = self.feeds.feed.set_bookmarked_flag(illust_id, bookmarked);
+        a || b || c
+    }
+
+    pub fn activate(&mut self, kind: FeedKind, cx: &mut Context<Self>) {
+        self.active_kind = kind;
+        self.ensure_loaded(kind, cx);
+        cx.notify();
+    }
+
+    pub fn ensure_loaded(&mut self, kind: FeedKind, cx: &mut Context<Self>) {
+        let state = self.feeds.get(kind);
+        if state.loaded_once || state.is_loading() {
+            return;
+        }
+        self.load_feed(kind, false, cx);
+    }
+
+    pub fn set_focused_index(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.focused_index != index {
+            self.focused_index = index;
+            cx.notify();
+        }
+    }
+
+    pub fn reveal_index(&self, kind: FeedKind, index: usize) {
+        let row = index / GRID_COLUMNS;
+        self.feeds
+            .get(kind)
+            .scroll
+            .scroll_to_reveal_item(row.saturating_add(1));
+    }
+
+    #[must_use]
+    pub fn item_count(&self, kind: FeedKind) -> usize {
+        self.feeds.get(kind).items.len()
+    }
+
+    #[must_use]
+    pub fn illust_at(&self, kind: FeedKind, index: usize) -> Option<&PixivIllust> {
+        self.feeds.get(kind).items.get(index)
+    }
+
+    #[must_use]
+    pub fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        for slice in [
+            &self.feeds.home.items,
+            &self.feeds.rankings.items,
+            &self.feeds.feed.items,
+        ] {
+            if let Some(found) = slice.iter().find(|i| i.id == illust_id) {
+                return Some(found.clone());
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn context_list(&self, kind: FeedKind) -> Arc<[ContextIllustItem]> {
+        Arc::from(
+            self.feeds
+                .get(kind)
+                .items
+                .iter()
+                .map(ContextIllustItem::from_remote)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[must_use]
+    pub const fn ranking_r18(&self) -> bool {
+        self.feeds.ranking_r18
+    }
+
+    #[must_use]
+    pub const fn ranking_mode(&self) -> RankingMode {
+        self.feeds.ranking_mode
+    }
+
+    #[must_use]
+    pub const fn feed_restrict(&self) -> FollowRestrict {
+        self.feeds.feed_restrict
+    }
+
+    pub fn load_feed(&mut self, kind: FeedKind, load_more: bool, cx: &mut Context<Self>) {
+        let (session, client) = {
+            let services = self.services.read(cx);
+            let Some(session) = services.session_cloned() else {
+                return;
+            };
+            (session, services.client.clone())
+        };
+
+        let ranking_mode = self.feeds.ranking_mode;
+        let feed_restrict = self.feeds.feed_restrict;
+        let state = self.feeds.get_mut(kind);
+
+        let (generation, next_url) = if load_more {
+            let Some((generation, cursor)) = state.begin_load_more() else {
+                return;
+            };
+            (generation, Some(cursor))
+        } else {
+            (state.reset_for_reload(), None)
+        };
+
+        cx.notify();
+
+        state.request.task = Some(cx.spawn(async move |this, cx| {
+            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
+                let cursor = next_url.clone();
+                let client = client.clone();
+                async move {
+                    match kind {
+                        FeedKind::Home => {
+                            client
+                                .recommended_illusts_page(&token, cursor.as_deref())
+                                .await
+                        }
+                        FeedKind::Rankings => {
+                            client
+                                .ranking_illusts_page(&token, ranking_mode, None, cursor.as_deref())
+                                .await
+                        }
+                        FeedKind::Feed => {
+                            client
+                                .follow_illusts_page(&token, feed_restrict, cursor.as_deref())
+                                .await
+                        }
+                    }
+                }
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if let Some(fresh) = refreshed {
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
+                }
+                let state = this.feeds.get_mut(kind);
+                if !state.request.is_current(generation) {
+                    return;
+                }
+                match result {
+                    Ok(page) => state.apply_page(page.illusts, page.next_url, !load_more, |i| i.id),
+                    Err(error) if error.requires_reauth() => {
+                        state.request.finish_ok();
+                        let msg = error.to_string();
+                        this.services
+                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
+                    }
+                    Err(error) => {
+                        state.request.finish_err(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn select_ranking_mode(&mut self, mode: RankingMode, cx: &mut Context<Self>) {
+        if self.feeds.ranking_mode == mode && self.feeds.rankings.loaded_once {
+            return;
+        }
+        self.feeds.ranking_mode = mode;
+        self.load_feed(FeedKind::Rankings, false, cx);
+    }
+
+    pub fn select_ranking_scope_and_mode(
+        &mut self,
+        r18: bool,
+        mode: RankingMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.feeds.ranking_r18 == r18
+            && self.feeds.ranking_mode == mode
+            && self.feeds.rankings.loaded_once
+        {
+            return;
+        }
+        self.feeds.ranking_r18 = r18;
+        self.feeds.ranking_mode = mode;
+        self.load_feed(FeedKind::Rankings, false, cx);
+    }
+
+    pub fn select_ranking_r18(&mut self, r18: bool, cx: &mut Context<Self>) {
+        if self.feeds.ranking_r18 == r18 {
+            return;
+        }
+        self.feeds.ranking_r18 = r18;
+        let default_mode = if r18 {
+            RankingMode::DayR18
+        } else {
+            RankingMode::Day
+        };
+        self.feeds.ranking_mode = default_mode;
+        self.load_feed(FeedKind::Rankings, false, cx);
+    }
+
+    pub fn select_feed_restrict(&mut self, restrict: FollowRestrict, cx: &mut Context<Self>) {
+        if self.feeds.feed_restrict == restrict && self.feeds.feed.loaded_once {
+            return;
+        }
+        self.feeds.feed_restrict = restrict;
+        self.load_feed(FeedKind::Feed, false, cx);
+    }
+
     fn render_rankings_header(&self, refresh_btn: Button, cx: &Context<Self>) -> AnyElement {
         let is_r18 = self.feeds.ranking_r18;
         let modes = if is_r18 {
@@ -146,7 +447,7 @@ impl WorkspaceView {
             .tooltip("Refresh")
             .accessibility_label("Refresh")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.load_remote_feed(kind, false, cx);
+                this.load_feed(kind, false, cx);
             }));
 
         let mut header = v_flex().w_full().px_4().pt_4().pb_3().gap_3();
@@ -237,7 +538,7 @@ impl WorkspaceView {
         if row_index.saturating_add(2) >= total_rows && state.has_next_page() && !state.is_busy() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.load_remote_feed(kind, true, cx);
+                    this.load_feed(kind, true, cx);
                 });
             })
             .detach();
@@ -264,7 +565,7 @@ impl WorkspaceView {
                 let item_ix = start_idx.saturating_add(offset);
                 let rank_badge = (kind == FeedKind::Rankings).then(|| item_ix.saturating_add(1));
                 let opts = CardOptions {
-                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                    focused: self.focused_index == Some(item_ix),
                     rank_badge,
                     id_prefix,
                     ..CardOptions::BROWSE
@@ -299,14 +600,20 @@ impl WorkspaceView {
             })
             .into_any_element()
     }
+}
 
-    pub fn render_remote_feed_page(&self, kind: FeedKind, cx: &Context<Self>) -> AnyElement {
+impl Render for FeedsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = central_available_width(window);
+        let kind = self.active_kind;
+        self.feeds.get_mut(kind).sync_illust_grid(width);
         let scroll = self.feeds.get(kind).scroll.clone();
+
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .w_full()
+            .size_full()
             .child(
                 list(
                     scroll.clone(),
@@ -320,6 +627,5 @@ impl WorkspaceView {
                 .size_full(),
             )
             .child(Scrollbar::vertical(&scroll))
-            .into_any_element()
     }
 }

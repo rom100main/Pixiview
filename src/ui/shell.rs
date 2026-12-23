@@ -23,7 +23,6 @@ use gpui_kit::{
     Styled, Window, div, px, rems, transparent_black, uniform_list,
 };
 
-use super::components::remote_feed::FeedKind;
 use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
 use super::pages::search::AUTOCOMPLETE_MAX_VISIBLE;
@@ -341,10 +340,8 @@ impl WorkspaceView {
 
     fn active_page_content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.nav.page {
-            Page::Bookmarks => self.render_scrollable_workspace(cx),
-            Page::Home => self.render_remote_feed_page(FeedKind::Home, cx),
-            Page::Rankings => self.render_remote_feed_page(FeedKind::Rankings, cx),
-            Page::Feed => self.render_remote_feed_page(FeedKind::Feed, cx),
+            Page::Bookmarks => self.bookmarks.clone().into_any_element(),
+            Page::Home | Page::Rankings | Page::Feed => self.feeds.clone().into_any_element(),
             Page::Search => self.render_search_page(cx),
             Page::IllustDetail(_) => self.render_illust_detail_page(cx),
             Page::Artist(_) => self.render_artist_profile_page(cx),
@@ -352,8 +349,9 @@ impl WorkspaceView {
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
+        let local_bookmark_count = self.bookmarks.read(cx).total_count();
         let auth = &self.services.read(cx).auth;
-        if auth.restoring && self.browse.total_count == 0 {
+        if auth.restoring && local_bookmark_count == 0 {
             return v_flex()
                 .flex_1()
                 .min_h_0()
@@ -384,7 +382,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if auth.session.is_some() || self.browse.total_count > 0 {
+        if auth.session.is_some() || local_bookmark_count > 0 {
             return h_flex()
                 .flex_1()
                 .min_h_0()
@@ -565,8 +563,6 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_content_list(window);
-        self.sync_remote_lists(window);
         self.sync_search_lists(window);
         self.sync_detail_lists(window);
         self.sync_artist_lists(window);

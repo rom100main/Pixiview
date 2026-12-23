@@ -2,9 +2,9 @@
 use gpui_kit::component::{ActiveTheme, checkbox::Checkbox, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use crate::ui::WorkspaceView;
+use super::BookmarksView;
 
-impl WorkspaceView {
+impl BookmarksView {
     fn filter_divider(cx: &Context<Self>) -> AnyElement {
         div()
             .w(px(1.))
@@ -14,7 +14,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_filter_checkboxes(&self, cx: &Context<Self>) -> AnyElement {
-        let filter = &self.browse.filter;
+        let filter = &self.filter;
 
         h_flex()
             .w_full()
@@ -26,7 +26,7 @@ impl WorkspaceView {
                     .label("Public")
                     .checked(filter.show_public)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_public = *checked;
+                        this.filter.show_public = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -35,7 +35,7 @@ impl WorkspaceView {
                     .label("Private")
                     .checked(filter.show_private)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_private = *checked;
+                        this.filter.show_private = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -45,7 +45,7 @@ impl WorkspaceView {
                     .label("Non-AI")
                     .checked(filter.show_non_ai)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_non_ai = *checked;
+                        this.filter.show_non_ai = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -54,7 +54,7 @@ impl WorkspaceView {
                     .label("AI")
                     .checked(filter.show_ai)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_ai = *checked;
+                        this.filter.show_ai = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -64,7 +64,7 @@ impl WorkspaceView {
                     .label("Safe")
                     .checked(filter.show_safe)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_safe = *checked;
+                        this.filter.show_safe = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -73,7 +73,7 @@ impl WorkspaceView {
                     .label("R-18")
                     .checked(filter.show_r18)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_r18 = *checked;
+                        this.filter.show_r18 = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -82,7 +82,7 @@ impl WorkspaceView {
                     .label("R-18G")
                     .checked(filter.show_r18g)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_r18g = *checked;
+                        this.filter.show_r18g = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -92,7 +92,7 @@ impl WorkspaceView {
                     .label("Artist tags")
                     .checked(filter.show_artist_tags)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_artist_tags = *checked;
+                        this.filter.show_artist_tags = *checked;
                         this.on_filter_changed(cx);
                     })),
             )
@@ -101,7 +101,7 @@ impl WorkspaceView {
                     .label("User tags")
                     .checked(filter.show_user_tags)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        this.browse.filter.show_user_tags = *checked;
+                        this.filter.show_user_tags = *checked;
                         this.on_filter_changed(cx);
                     })),
             )

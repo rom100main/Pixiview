@@ -8,16 +8,26 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use crate::ui::WorkspaceView;
+use super::BookmarksView;
+use crate::ui::services::AppServices;
 
-impl WorkspaceView {
+impl BookmarksView {
     pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
-        let sync = &self.services.read(cx).sync;
-        let sync_button = if sync.syncing {
-            let tooltip = sync
-                .live_status(Instant::now())
-                .unwrap_or_else(|| "Syncing bookmarks…".to_owned());
-            Button::new("sync-bookmarks")
+        let sync_snapshot = {
+            let sync = &self.services.read(cx).sync;
+            if sync.syncing {
+                Ok(sync
+                    .live_status(Instant::now())
+                    .unwrap_or_else(|| "Syncing bookmarks…".to_owned()))
+            } else {
+                Err(sync
+                    .last_status
+                    .clone()
+                    .unwrap_or_else(|| "Sync bookmarks".to_owned()))
+            }
+        };
+        let sync_button = match sync_snapshot {
+            Ok(tooltip) => Button::new("sync-bookmarks")
                 .outline()
                 .disabled(true)
                 .tooltip(tooltip)
@@ -26,20 +36,15 @@ impl WorkspaceView {
                     Spinner::new()
                         .icon(IconName::RefreshCw)
                         .color(cx.theme().primary),
-                )
-        } else {
-            let tooltip = sync
-                .last_status
-                .clone()
-                .unwrap_or_else(|| "Sync bookmarks".to_owned());
-            Button::new("sync-bookmarks")
+                ),
+            Err(tooltip) => Button::new("sync-bookmarks")
                 .outline()
                 .icon(IconName::RefreshCw)
                 .tooltip(tooltip)
                 .accessibility_label("Sync bookmarks")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.start_sync(cx);
-                }))
+                    this.services.update(cx, AppServices::start_sync);
+                })),
         };
 
         h_flex()

@@ -10,6 +10,7 @@ use self::state::step_matching_index;
 pub use self::state::{ContentLayout, KeyboardNavigation, KeyboardRegion, RegionLayout};
 use crate::pixiv::{BookmarkRestrict, FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::WorkspaceView;
+use crate::ui::components::remote_feed::FeedKind;
 use crate::ui::favorites_panel::{BookmarkEditorView, EditorTagRow};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
@@ -171,22 +172,38 @@ fn step_slice_index(current: usize, len: usize, forward: bool) -> Option<usize> 
 impl WorkspaceView {
     pub(super) fn workspace_key_context(&self, cx: &Context<Self>) -> &'static str {
         let auth = &self.services.read(cx).auth;
+        let has_local = self.bookmarks.read(cx).total_count() > 0;
         if self.detail.lightbox.is_open() {
             "Pixiview Lightbox"
-        } else if auth.login.is_none() && (auth.session.is_some() || self.browse.total_count > 0) {
+        } else if auth.login.is_none() && (auth.session.is_some() || has_local) {
             "Pixiview NavReady"
         } else {
             "Pixiview"
         }
     }
 
-    pub(in crate::ui) fn sync_editor_focus(&self, cx: &mut Context<Self>) {
-        let focused = self
+    pub(in crate::ui) fn sync_child_focus(&self, cx: &mut Context<Self>) {
+        let fav_focused = self
             .keyboard
             .cursor(KeyboardRegion::Favorites)
             .filter(|&ix| self.keyboard.is_focused(KeyboardRegion::Favorites, ix));
         self.editor
-            .update(cx, |editor, cx| editor.set_focused_row(focused, cx));
+            .update(cx, |editor, cx| editor.set_focused_row(fav_focused, cx));
+
+        let content_focused = self
+            .keyboard
+            .cursor(KeyboardRegion::Content)
+            .filter(|&ix| self.keyboard.is_focused(KeyboardRegion::Content, ix));
+        let bookmarks_focused = (self.nav.page == Page::Bookmarks)
+            .then_some(content_focused)
+            .flatten();
+        let feeds_focused = matches!(self.nav.page, Page::Home | Page::Rankings | Page::Feed)
+            .then_some(content_focused)
+            .flatten();
+        self.bookmarks
+            .update(cx, |bm, cx| bm.set_focused_index(bookmarks_focused, cx));
+        self.feeds
+            .update(cx, |feeds, cx| feeds.set_focused_index(feeds_focused, cx));
     }
 
     pub(in crate::ui) fn on_workspace_key_down(
@@ -235,7 +252,7 @@ impl WorkspaceView {
         if let Some(ix) = target {
             self.reveal_keyboard_index(KeyboardRegion::Favorites, ix, cx);
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -283,9 +300,9 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn trending_columns(&self) -> usize {
+    pub(super) fn trending_columns(&self, cx: &Context<Self>) -> usize {
         // Trending card is 148px + 10px gap; compute approximate columns from last grid tile size.
-        let approx_width = self.last_tile_px.mul_add(6.0, 60.0);
+        let approx_width = self.bookmarks.read(cx).last_tile_px().mul_add(6.0, 60.0);
         let mut cols = 1_usize;
         for candidate in 2_u16..=12 {
             if f32::from(candidate) * 158.0 <= approx_width {
@@ -303,26 +320,26 @@ impl WorkspaceView {
             .saturating_add(self.services.read(cx).followed_artists.len());
         let content = match self.nav.page {
             Page::Bookmarks => ContentLayout::Grid {
-                count: self.browse.illust_indices.len(),
+                count: self.bookmarks.read(cx).illust_count(),
                 columns: GRID_COLUMNS,
             },
             Page::Home => ContentLayout::Grid {
-                count: self.feeds.home.items.len(),
+                count: self.feeds.read(cx).item_count(FeedKind::Home),
                 columns: GRID_COLUMNS,
             },
             Page::Rankings => ContentLayout::Grid {
-                count: self.feeds.rankings.items.len(),
+                count: self.feeds.read(cx).item_count(FeedKind::Rankings),
                 columns: GRID_COLUMNS,
             },
             Page::Feed => ContentLayout::Grid {
-                count: self.feeds.feed.items.len(),
+                count: self.feeds.read(cx).item_count(FeedKind::Feed),
                 columns: GRID_COLUMNS,
             },
             Page::Search => match self.search.tab {
                 SearchTab::Illustrations if self.search.query.word.trim().is_empty() => {
                     ContentLayout::Grid {
                         count: self.search.trending.len(),
-                        columns: self.trending_columns(),
+                        columns: self.trending_columns(cx),
                     }
                 }
                 SearchTab::Illustrations => ContentLayout::Grid {
@@ -394,7 +411,7 @@ impl WorkspaceView {
         .on_action(cx.listener(|this, _: &DismissSelection, window, cx| {
             this.dismiss_autocomplete(cx);
             this.keyboard.hide();
-            this.sync_editor_focus(cx);
+            this.sync_child_focus(cx);
             window.focus(&this.keyboard_focus, cx);
             cx.notify();
         }))
@@ -437,13 +454,13 @@ impl WorkspaceView {
         }))
         .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
             this.keyboard.set_region(KeyboardRegion::Content);
-            this.sync_editor_focus(cx);
+            this.sync_child_focus(cx);
             this.history_step(true, window, cx);
             window.focus(&this.keyboard_focus, cx);
         }))
         .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
             this.keyboard.set_region(KeyboardRegion::Content);
-            this.sync_editor_focus(cx);
+            this.sync_child_focus(cx);
             this.history_step(false, window, cx);
             window.focus(&this.keyboard_focus, cx);
         }))
@@ -460,10 +477,8 @@ impl WorkspaceView {
 
     fn handle_focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.page == Page::Bookmarks {
-            self.search_input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
+            self.bookmarks
+                .update(cx, |bookmarks, cx| bookmarks.focus_search(window, cx));
         } else {
             if !self.search.autocomplete.items.is_empty()
                 && !self.global_search_input.read(cx).value().trim().is_empty()
@@ -509,7 +524,7 @@ impl WorkspaceView {
         if let Some(index) = target {
             self.reveal_keyboard_index(region, index, cx);
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -565,7 +580,7 @@ impl WorkspaceView {
         if let Some(index) = target {
             self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -574,7 +589,7 @@ impl WorkspaceView {
         if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout(cx)) {
             self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -599,7 +614,7 @@ impl WorkspaceView {
                 self.reveal_keyboard_index(self.keyboard.region(), index, cx);
             }
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -624,7 +639,7 @@ impl WorkspaceView {
         if let Some(index) = target {
             self.reveal_keyboard_index(self.keyboard.region(), index, cx);
         }
-        self.sync_editor_focus(cx);
+        self.sync_child_focus(cx);
         window.focus(&self.keyboard_focus, cx);
         cx.notify();
     }
@@ -641,32 +656,10 @@ impl WorkspaceView {
                 self.editor.read(cx).reveal_row(index);
             }
             KeyboardRegion::Content => match self.nav.page {
-                Page::Bookmarks => {
-                    let row = index / GRID_COLUMNS;
-                    self.content_scroll
-                        .scroll_to_reveal_item(row.saturating_add(1));
-                }
-                Page::Home => {
-                    let row = index / GRID_COLUMNS;
-                    self.feeds
-                        .home
-                        .scroll
-                        .scroll_to_reveal_item(row.saturating_add(1));
-                }
-                Page::Rankings => {
-                    let row = index / GRID_COLUMNS;
-                    self.feeds
-                        .rankings
-                        .scroll
-                        .scroll_to_reveal_item(row.saturating_add(1));
-                }
-                Page::Feed => {
-                    let row = index / GRID_COLUMNS;
-                    self.feeds
-                        .feed
-                        .scroll
-                        .scroll_to_reveal_item(row.saturating_add(1));
-                }
+                Page::Bookmarks => self.bookmarks.read(cx).reveal_index(index),
+                Page::Home => self.feeds.read(cx).reveal_index(FeedKind::Home, index),
+                Page::Rankings => self.feeds.read(cx).reveal_index(FeedKind::Rankings, index),
+                Page::Feed => self.feeds.read(cx).reveal_index(FeedKind::Feed, index),
                 Page::Search => match self.search.tab {
                     SearchTab::Illustrations if !self.search.query.word.trim().is_empty() => {
                         let row = index / GRID_COLUMNS;
@@ -713,18 +706,22 @@ impl WorkspaceView {
     fn focused_content_illust_id(&self, cx: &Context<Self>) -> Option<i64> {
         let index = self.keyboard.cursor(KeyboardRegion::Content)?;
         match self.nav.page {
-            Page::Bookmarks => {
-                let illust_idx = *self.browse.illust_indices.get(index)?;
-                self.services
-                    .read(cx)
-                    .index
-                    .as_ref()?
-                    .illust(illust_idx)
-                    .map(|c| c.id)
-            }
-            Page::Home => self.feeds.home.items.get(index).map(|i| i.id),
-            Page::Rankings => self.feeds.rankings.items.get(index).map(|i| i.id),
-            Page::Feed => self.feeds.feed.items.get(index).map(|i| i.id),
+            Page::Bookmarks => self.bookmarks.read(cx).illust_id_at(index, cx),
+            Page::Home => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Home, index)
+                .map(|i| i.id),
+            Page::Rankings => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Rankings, index)
+                .map(|i| i.id),
+            Page::Feed => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Feed, index)
+                .map(|i| i.id),
             Page::Search if self.search.tab == SearchTab::Illustrations => {
                 if self.search.query.word.trim().is_empty() {
                     self.search.trending.get(index).map(|t| t.illust.id)
@@ -744,25 +741,38 @@ impl WorkspaceView {
         }
     }
 
-    fn focused_content_remote_illust(&self) -> Option<&PixivIllust> {
+    fn focused_content_remote_illust(&self, cx: &Context<Self>) -> Option<PixivIllust> {
         let index = self.keyboard.cursor(KeyboardRegion::Content)?;
         match self.nav.page {
-            Page::Home => self.feeds.home.items.get(index),
-            Page::Rankings => self.feeds.rankings.items.get(index),
-            Page::Feed => self.feeds.feed.items.get(index),
+            Page::Home => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Home, index)
+                .cloned(),
+            Page::Rankings => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Rankings, index)
+                .cloned(),
+            Page::Feed => self
+                .feeds
+                .read(cx)
+                .illust_at(FeedKind::Feed, index)
+                .cloned(),
             Page::Search if self.search.tab == SearchTab::Illustrations => {
                 if self.search.query.word.trim().is_empty() {
-                    self.search.trending.get(index).map(|t| &t.illust)
+                    self.search.trending.get(index).map(|t| t.illust.clone())
                 } else {
-                    self.search.illusts.items.get(index)
+                    self.search.illusts.items.get(index).cloned()
                 }
             }
             Page::Artist(_) => self
                 .artist
                 .works_feed(self.artist.tab)
-                .and_then(|feed| feed.items.get(index)),
+                .and_then(|feed| feed.items.get(index))
+                .cloned(),
             Page::IllustDetail(_) if self.detail.right_mode == DetailRightPaneMode::Metadata => {
-                self.detail.related.items.get(index)
+                self.detail.related.items.get(index).cloned()
             }
             _ => None,
         }
@@ -793,7 +803,7 @@ impl WorkspaceView {
                 if let Some(illust_id) = self.editor.read(cx).current_illust().map(|i| i.id) {
                     self.open_illust_from_active_list(illust_id, cx);
                     self.keyboard.set_region(KeyboardRegion::Content);
-                    self.sync_editor_focus(cx);
+                    self.sync_child_focus(cx);
                 }
             }
             KeyboardRegion::Content => {
@@ -850,7 +860,7 @@ impl WorkspaceView {
             KeyboardRegion::Content => match self.nav.page {
                 Page::IllustDetail(_) => {
                     if self.keyboard.is_visible()
-                        && let Some(related) = self.focused_content_remote_illust()
+                        && let Some(related) = self.focused_content_remote_illust(cx)
                     {
                         Some(related.user.id)
                     } else {
@@ -860,23 +870,15 @@ impl WorkspaceView {
                 Page::Bookmarks => self
                     .keyboard
                     .cursor(KeyboardRegion::Content)
-                    .and_then(|ix| {
-                        let illust_idx = *self.browse.illust_indices.get(ix)?;
-                        self.services
-                            .read(cx)
-                            .index
-                            .as_ref()?
-                            .illust(illust_idx)
-                            .map(|c| c.user_id)
-                    }),
-                _ => self.focused_content_remote_illust().map(|i| i.user.id),
+                    .and_then(|ix| self.bookmarks.read(cx).artist_id_at(ix, cx)),
+                _ => self.focused_content_remote_illust(cx).map(|i| i.user.id),
             },
             KeyboardRegion::Sidebar => None,
         };
         if let Some(uid) = artist_id {
             self.navigate_to(Page::Artist(uid), cx);
             self.keyboard.set_region(KeyboardRegion::Content);
-            self.sync_editor_focus(cx);
+            self.sync_child_focus(cx);
             window.focus(&self.keyboard_focus, cx);
             cx.notify();
         }
@@ -962,9 +964,9 @@ impl WorkspaceView {
                 .map(|i| i.user.clone())
         } else if matches!(self.nav.page, Page::IllustDetail(_)) {
             if self.keyboard.is_visible()
-                && let Some(related) = self.focused_content_remote_illust()
+                && let Some(related) = self.focused_content_remote_illust(cx)
             {
-                Some(related.user.clone())
+                Some(related.user)
             } else {
                 self.detail.illust.as_ref().map(|i| i.user.clone())
             }
@@ -980,7 +982,7 @@ impl WorkspaceView {
                     .cursor(KeyboardRegion::Content)
                     .and_then(|ix| self.artist.similar.items.get(ix))
                     .map(|u| u.user.clone()),
-                _ => self.focused_content_remote_illust().map(|i| i.user.clone()),
+                _ => self.focused_content_remote_illust(cx).map(|i| i.user),
             }
         } else {
             None
@@ -1037,21 +1039,30 @@ impl WorkspaceView {
                 }
             }
             Page::Rankings => {
-                if let Some((next_r18, next_mode)) =
-                    step_ranking_tab(self.feeds.ranking_r18, self.feeds.ranking_mode, forward)
-                {
+                let (r18, mode) = {
+                    let feeds = self.feeds.read(cx);
+                    (feeds.ranking_r18(), feeds.ranking_mode())
+                };
+                if let Some((next_r18, next_mode)) = step_ranking_tab(r18, mode, forward) {
                     self.keyboard.clear_content_cursor();
-                    self.select_ranking_scope_and_mode(next_r18, next_mode, cx);
+                    self.sync_child_focus(cx);
+                    self.feeds.update(cx, |feeds, cx| {
+                        feeds.select_ranking_scope_and_mode(next_r18, next_mode, cx);
+                    });
                 }
             }
             Page::Feed => {
                 let scopes = FollowRestrict::ALL;
-                if let Some(pos) = scopes.iter().position(|&r| r == self.feeds.feed_restrict)
+                let current = self.feeds.read(cx).feed_restrict();
+                if let Some(pos) = scopes.iter().position(|&r| r == current)
                     && let Some(next_ix) = step_slice_index(pos, scopes.len(), forward)
                     && let Some(&next_scope) = scopes.get(next_ix)
                 {
                     self.keyboard.clear_content_cursor();
-                    self.select_feed_restrict(next_scope, cx);
+                    self.sync_child_focus(cx);
+                    self.feeds.update(cx, |feeds, cx| {
+                        feeds.select_feed_restrict(next_scope, cx);
+                    });
                 }
             }
             Page::Search => {
