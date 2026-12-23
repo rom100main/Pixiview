@@ -419,6 +419,66 @@ impl WorkspaceView {
             )
             .into_any_element()
     }
+    fn render_autocomplete_row(
+        ix: usize,
+        name: String,
+        translated: Option<String>,
+        is_selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let display_name = name.clone();
+        div()
+            .w_full()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(if is_selected {
+                cx.theme().primary
+            } else {
+                transparent_black()
+            })
+            .when(is_selected, |row| row.bg(cx.theme().primary.opacity(0.14)))
+            .child(
+                Button::new(SharedString::from(format!("ac-tag-{ix}")))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .selected(is_selected)
+                    .accessibility_label(format!("#{display_name}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_search_tag(&name, window, cx);
+                        window.focus(&this.keyboard_focus, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(format!("#{display_name}")),
+                            )
+                            .when_some(translated, |row, en| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(en),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_autocomplete_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.search.autocomplete_open || self.search.autocomplete.is_empty() {
             return None;
@@ -470,36 +530,18 @@ impl WorkspaceView {
         {
             let name = tag.name.clone();
             let is_selected = self.search.autocomplete_index == Some(ix);
-            let label = match &tag.translated_name {
-                Some(en) if !en.is_empty() && !en.eq_ignore_ascii_case(&name) => {
-                    format!("#{name}  ·  {en}")
-                }
-                _ => format!("#{name}"),
-            };
-            list_box = list_box.child(
-                div()
-                    .w_full()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(if is_selected {
-                        cx.theme().primary
-                    } else {
-                        transparent_black()
-                    })
-                    .when(is_selected, |row| row.bg(cx.theme().primary.opacity(0.14)))
-                    .child(
-                        Button::new(SharedString::from(format!("ac-tag-{ix}")))
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .selected(is_selected)
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_search_tag(&name, window, cx);
-                                window.focus(&this.keyboard_focus, cx);
-                            })),
-                    ),
-            );
+            let translated = tag
+                .translated_name
+                .as_deref()
+                .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(&name))
+                .map(ToOwned::to_owned);
+            list_box = list_box.child(Self::render_autocomplete_row(
+                ix,
+                name,
+                translated,
+                is_selected,
+                cx,
+            ));
         }
 
         Some(
