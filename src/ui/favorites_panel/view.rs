@@ -23,6 +23,7 @@ use gpui_kit::{
 
 use super::{EditorTagRow, MAX_BOOKMARK_TAGS};
 use crate::pixiv::PixivIllust;
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::navigation::Page;
 use crate::ui::{RIGHT_SIDEBAR_PX, WorkspaceView};
 
@@ -35,6 +36,7 @@ impl WorkspaceView {
         count: Option<u64>,
         selected: bool,
         at_tag_limit: bool,
+        focused: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let tag_name = name.to_owned();
@@ -71,8 +73,14 @@ impl WorkspaceView {
             .gap_2()
             .pl_1()
             .pr_4()
+            .rounded_sm()
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.35))
+            .when(focused, |row| {
+                row.bg(cx.theme().primary.opacity(0.18))
+                    .border_l_2()
+                    .border_color(cx.theme().primary)
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -118,7 +126,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_editor_row(row: &EditorTagRow, at_tag_limit: bool, cx: &Context<Self>) -> AnyElement {
+    fn render_editor_row(
+        row: &EditorTagRow,
+        at_tag_limit: bool,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         match row {
             EditorTagRow::Spacer => div()
                 .w_full()
@@ -159,6 +172,7 @@ impl WorkspaceView {
                 *count,
                 *selected,
                 at_tag_limit,
+                focused,
                 cx,
             ),
         }
@@ -423,7 +437,9 @@ impl WorkspaceView {
                                 range
                                     .filter_map(|ix| {
                                         let row = this.editor.rows.get(ix)?;
-                                        Some(Self::render_editor_row(row, at_limit, cx))
+                                        let focused =
+                                            this.keyboard.is_focused(KeyboardRegion::Favorites, ix);
+                                        Some(Self::render_editor_row(row, at_limit, focused, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),

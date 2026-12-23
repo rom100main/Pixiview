@@ -73,11 +73,13 @@ impl CardData {
 }
 
 /// Visual options configuring optional title, artist footer, overlay action mode, and rank badge.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug)]
 pub struct CardOptions {
     pub show_title: bool,
     pub show_artist: bool,
     pub edit_mode: bool,
+    pub focused: bool,
     pub rank_badge: Option<usize>,
     pub id_prefix: &'static str,
 }
@@ -87,6 +89,7 @@ impl CardOptions {
         show_title: true,
         show_artist: true,
         edit_mode: true,
+        focused: false,
         rank_badge: None,
         id_prefix: "bm",
     };
@@ -95,6 +98,7 @@ impl CardOptions {
         show_title: true,
         show_artist: true,
         edit_mode: false,
+        focused: false,
         rank_badge: None,
         id_prefix: "browse",
     };
@@ -103,6 +107,7 @@ impl CardOptions {
         show_title: true,
         show_artist: false,
         edit_mode: false,
+        focused: false,
         rank_badge: None,
         id_prefix: "artist",
     };
@@ -111,6 +116,7 @@ impl CardOptions {
         show_title: false,
         show_artist: false,
         edit_mode: false,
+        focused: false,
         rank_badge: None,
         id_prefix: "related",
     };
@@ -282,6 +288,16 @@ fn render_image_box(
             data.page_count > 1 || data.x_restrict > 0 || data.is_ai,
             |box_el| box_el.child(render_image_badges(data, cx)),
         )
+        .when(options.focused, |box_el| {
+            box_el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .border_2()
+                    .border_color(cx.theme().primary),
+            )
+        })
         .child(div().absolute().bottom_1p5().right_1p5().child(overlay_btn))
         .into_any_element()
 }

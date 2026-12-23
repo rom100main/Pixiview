@@ -1,0 +1,888 @@
+//! GPUI keyboard action bindings and workspace dispatch for Pixiview.
+mod state;
+
+use gpui_kit::{
+    App, Context, Div, Focusable, InteractiveElement, KeyBinding, ListOffset, ScrollStrategy,
+    Stateful, Window, px,
+};
+
+use self::state::step_matching_index;
+pub use self::state::{ContentLayout, KeyboardNavigation, KeyboardRegion, RegionLayout};
+use crate::pixiv::{BookmarkRestrict, FollowRestrict, PixivIllust, RankingMode};
+use crate::ui::WorkspaceView;
+use crate::ui::favorites_panel::EditorTagRow;
+use crate::ui::navigation::Page;
+use crate::ui::pages::artist_profile::ArtistTab;
+use crate::ui::pages::search::SearchTab;
+use crate::ui::projection::GRID_COLUMNS;
+
+const DETAIL_SCROLL_STEP_PX: f32 = 180.0;
+const DETAIL_PAGE_SCROLL_PX: f32 = 520.0;
+const PAGE_JUMP_ROWS: usize = 4;
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+mod action_defs {
+    gpui_kit::actions!(
+        pixiview,
+        [
+            MoveSelectionUp,
+            MoveSelectionDown,
+            MoveSelectionLeft,
+            MoveSelectionRight,
+            MoveSelectionHome,
+            MoveSelectionEnd,
+            PageSelectionUp,
+            PageSelectionDown,
+            DismissSelection,
+            OpenSelection,
+            OpenArtist,
+            AddAction,
+            UnbookmarkSelection,
+            ToggleFollowArtist,
+            ToggleVisibility,
+            LikeIllust,
+            SaveIllust,
+            PreviousTab,
+            NextTab,
+            FocusSearch,
+            NavigateBack,
+            NavigateForward,
+            FocusSidebar,
+            FocusContent,
+            FocusFavorites
+        ]
+    );
+}
+
+use action_defs::{
+    AddAction, DismissSelection, FocusContent, FocusFavorites, FocusSearch, FocusSidebar,
+    LikeIllust, MoveSelectionDown, MoveSelectionEnd, MoveSelectionHome, MoveSelectionLeft,
+    MoveSelectionRight, MoveSelectionUp, NavigateBack, NavigateForward, NextTab, OpenArtist,
+    OpenSelection, PageSelectionDown, PageSelectionUp, PreviousTab, SaveIllust, ToggleFollowArtist,
+    ToggleVisibility, UnbookmarkSelection,
+};
+
+#[must_use]
+pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
+    let nav = Some("Pixiview && NavReady && !Input");
+    let app = Some("Pixiview && NavReady");
+    let input = Some("Pixiview && NavReady > Input");
+
+    macro_rules! primary {
+        ($key:literal, $action:expr, $ctx:expr) => {
+            [
+                KeyBinding::new(concat!("cmd-", $key), $action, $ctx),
+                KeyBinding::new(concat!("ctrl-", $key), $action, $ctx),
+            ]
+        };
+    }
+
+    let mut bindings = vec![
+        KeyBinding::new("up", MoveSelectionUp, nav),
+        KeyBinding::new("down", MoveSelectionDown, nav),
+        KeyBinding::new("left", MoveSelectionLeft, nav),
+        KeyBinding::new("right", MoveSelectionRight, nav),
+        KeyBinding::new("home", MoveSelectionHome, nav),
+        KeyBinding::new("end", MoveSelectionEnd, nav),
+        KeyBinding::new("pageup", PageSelectionUp, nav),
+        KeyBinding::new("pagedown", PageSelectionDown, nav),
+        KeyBinding::new("enter", OpenSelection, nav),
+        KeyBinding::new("space", AddAction, nav),
+        KeyBinding::new("delete", UnbookmarkSelection, nav),
+        KeyBinding::new("backspace", UnbookmarkSelection, nav),
+        KeyBinding::new("f", ToggleFollowArtist, nav),
+        KeyBinding::new("p", ToggleVisibility, nav),
+        KeyBinding::new("l", LikeIllust, nav),
+        KeyBinding::new("escape", DismissSelection, app),
+        KeyBinding::new("escape", DismissSelection, input),
+        KeyBinding::new("alt-left", NavigateBack, app),
+        KeyBinding::new("alt-right", NavigateForward, app),
+    ];
+
+    bindings.extend(primary!("enter", OpenArtist, nav));
+    bindings.extend(primary!("left", PreviousTab, nav));
+    bindings.extend(primary!("right", NextTab, nav));
+    bindings.extend(primary!("s", SaveIllust, app));
+    bindings.extend(primary!("f", FocusSearch, app));
+    bindings.extend(primary!("1", FocusSidebar, app));
+    bindings.extend(primary!("2", FocusContent, app));
+    bindings.extend(primary!("3", FocusFavorites, app));
+    bindings
+}
+
+pub fn init_shortcuts(cx: &mut App) {
+    cx.bind_keys(shortcut_bindings());
+}
+
+fn step_slice_index(current: usize, len: usize, forward: bool) -> Option<usize> {
+    if len <= 1 {
+        return None;
+    }
+    let next = if forward {
+        let candidate = current.saturating_add(1);
+        if candidate >= len { 0 } else { candidate }
+    } else {
+        current
+            .checked_sub(1)
+            .unwrap_or_else(|| len.saturating_sub(1))
+    };
+    (next != current).then_some(next)
+}
+
+impl WorkspaceView {
+    pub(super) const fn workspace_key_context(&self) -> &'static str {
+        if self.detail.lightbox.is_open() {
+            "Pixiview Lightbox"
+        } else if self.auth.login.is_none()
+            && (self.auth.session.is_some() || self.browse.total_count > 0)
+        {
+            "Pixiview NavReady"
+        } else {
+            "Pixiview"
+        }
+    }
+
+    pub(super) fn trending_columns(&self) -> usize {
+        // Trending card is 148px + 10px gap; compute approximate columns from last grid tile size.
+        let approx_width = self.last_tile_px.mul_add(6.0, 60.0);
+        let mut cols = 1_usize;
+        for candidate in 2_u16..=12 {
+            if f32::from(candidate) * 158.0 <= approx_width {
+                cols = usize::from(candidate);
+            } else {
+                break;
+            }
+        }
+        cols
+    }
+
+    pub(super) fn region_layout(&self) -> RegionLayout {
+        let sidebar_count = Page::SIDEBAR_NAV
+            .len()
+            .saturating_add(self.browse.followed_artists.len());
+        let content = match self.nav.page {
+            Page::Bookmarks => ContentLayout::Grid {
+                count: self.browse.illust_indices.len(),
+                columns: GRID_COLUMNS,
+            },
+            Page::Home => ContentLayout::Grid {
+                count: self.feeds.home.illusts.len(),
+                columns: GRID_COLUMNS,
+            },
+            Page::Rankings => ContentLayout::Grid {
+                count: self.feeds.rankings.illusts.len(),
+                columns: GRID_COLUMNS,
+            },
+            Page::Feed => ContentLayout::Grid {
+                count: self.feeds.feed.illusts.len(),
+                columns: GRID_COLUMNS,
+            },
+            Page::Search => match self.search.tab {
+                SearchTab::Illustrations if self.search.query.word.trim().is_empty() => {
+                    ContentLayout::Grid {
+                        count: self.search.trending.len(),
+                        columns: self.trending_columns(),
+                    }
+                }
+                SearchTab::Illustrations => ContentLayout::Grid {
+                    count: self.search.visible_illusts.len(),
+                    columns: GRID_COLUMNS,
+                },
+                SearchTab::Users => ContentLayout::List {
+                    count: self.search.users.len(),
+                },
+            },
+            Page::Artist(_) => match self.artist.tab {
+                ArtistTab::Similar => ContentLayout::List {
+                    count: self.artist.similar.len(),
+                },
+                tab => ContentLayout::Grid {
+                    count: self
+                        .artist
+                        .works_feed(tab)
+                        .map_or(0, |feed| feed.illusts.len()),
+                    columns: GRID_COLUMNS,
+                },
+            },
+            Page::IllustDetail(_) => ContentLayout::Detail,
+        };
+        RegionLayout {
+            sidebar_count,
+            content,
+            favorites_count: self.editor.rows.len(),
+        }
+    }
+
+    pub(super) fn bind_keyboard_actions(root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        root.on_action(cx.listener(|this, _: &MoveSelectionUp, window, cx| {
+            this.handle_move_vertical(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionDown, window, cx| {
+            this.handle_move_vertical(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionLeft, window, cx| {
+            this.handle_move_horizontal(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionRight, window, cx| {
+            this.handle_move_horizontal(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionHome, window, cx| {
+            this.handle_move_edge(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionEnd, window, cx| {
+            this.handle_move_edge(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PageSelectionUp, window, cx| {
+            this.handle_move_page(false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PageSelectionDown, window, cx| {
+            this.handle_move_page(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &DismissSelection, window, cx| {
+            this.dismiss_autocomplete(cx);
+            this.keyboard.hide();
+            window.focus(&this.keyboard_focus, cx);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &OpenSelection, window, cx| {
+            this.handle_open_selection(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &OpenArtist, window, cx| {
+            this.handle_open_artist(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &AddAction, window, cx| {
+            this.handle_add_action(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &UnbookmarkSelection, window, cx| {
+            this.handle_unbookmark_action(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleFollowArtist, window, cx| {
+            this.handle_follow_action(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleVisibility, window, cx| {
+            this.handle_toggle_visibility(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &LikeIllust, _, cx| {
+            if matches!(this.nav.page, Page::IllustDetail(_)) {
+                this.like_current_illust(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SaveIllust, _, cx| {
+            if matches!(this.nav.page, Page::IllustDetail(_)) {
+                this.save_current_illust(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
+            this.change_tab_from_keyboard(false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+            this.change_tab_from_keyboard(true, cx);
+        }))
+        .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+            let input = if this.nav.page == Page::Bookmarks {
+                &this.search_input
+            } else {
+                &this.global_search_input
+            };
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+            this.keyboard.set_region(KeyboardRegion::Content);
+            this.history_step(true, window, cx);
+            window.focus(&this.keyboard_focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+            this.keyboard.set_region(KeyboardRegion::Content);
+            this.history_step(false, window, cx);
+            window.focus(&this.keyboard_focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
+            this.focus_keyboard_region(KeyboardRegion::Sidebar, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &FocusContent, window, cx| {
+            this.focus_keyboard_region(KeyboardRegion::Content, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &FocusFavorites, window, cx| {
+            this.focus_keyboard_region(KeyboardRegion::Favorites, window, cx);
+        }))
+    }
+
+    fn focus_keyboard_region(
+        &mut self,
+        region: KeyboardRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = self.region_layout();
+        let target = if region == KeyboardRegion::Favorites {
+            self.keyboard.set_region(KeyboardRegion::Favorites);
+            let _ = self
+                .keyboard
+                .focus_region(KeyboardRegion::Favorites, layout);
+            let current = self.keyboard.cursor(KeyboardRegion::Favorites);
+            let snapped = current
+                .filter(|&ix| matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. })))
+                .or_else(|| {
+                    step_matching_index(None, self.editor.rows.len(), true, |ix| {
+                        matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                    })
+                });
+            self.keyboard.set_favorites_cursor(snapped);
+            snapped
+        } else {
+            self.keyboard.focus_region(region, layout)
+        };
+        if let Some(index) = target {
+            self.reveal_keyboard_index(region, index);
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn scroll_detail_images_by(&self, delta_px: f32) {
+        let current = self.detail.images_scroll.logical_scroll_top();
+        let current_px: f32 = current.offset_in_item.into();
+        if delta_px < 0.0 && current_px <= 0.0 {
+            if let Some(prev_item) = current.item_ix.checked_sub(1) {
+                self.detail.images_scroll.scroll_to_reveal_item(prev_item);
+            }
+            return;
+        }
+        let next_offset = px((current_px + delta_px).max(0.0));
+        self.detail.images_scroll.scroll_to(ListOffset {
+            item_ix: current.item_ix,
+            offset_in_item: next_offset,
+        });
+    }
+
+    fn handle_move_vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Content
+            && matches!(self.nav.page, Page::IllustDetail(_))
+        {
+            let delta = if down {
+                DETAIL_SCROLL_STEP_PX
+            } else {
+                -DETAIL_SCROLL_STEP_PX
+            };
+            self.scroll_detail_images_by(delta);
+            window.focus(&self.keyboard_focus, cx);
+            cx.notify();
+            return;
+        }
+
+        let target = if self.keyboard.region() == KeyboardRegion::Favorites {
+            let current = self.keyboard.cursor(KeyboardRegion::Favorites);
+            let next = step_matching_index(current, self.editor.rows.len(), down, |ix| {
+                matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+            });
+            let _ = self
+                .keyboard
+                .focus_region(KeyboardRegion::Favorites, self.region_layout());
+            self.keyboard.set_favorites_cursor(next);
+            next
+        } else {
+            self.keyboard.move_vertical(down, self.region_layout())
+        };
+
+        if let Some(index) = target {
+            self.reveal_keyboard_index(self.keyboard.region(), index);
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn handle_move_horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Content
+            && matches!(self.nav.page, Page::IllustDetail(_))
+        {
+            let neighbor = if right {
+                self.detail.neighbors.next.as_ref()
+            } else {
+                self.detail.neighbors.previous.as_ref()
+            };
+            if let Some(target) = neighbor.map(|item| item.id) {
+                self.open_neighbor_illust(target, cx);
+            }
+            window.focus(&self.keyboard_focus, cx);
+            return;
+        }
+
+        if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout()) {
+            self.reveal_keyboard_index(self.keyboard.region(), index);
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn handle_move_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Content
+            && matches!(self.nav.page, Page::IllustDetail(_))
+        {
+            let delta = if down {
+                DETAIL_PAGE_SCROLL_PX
+            } else {
+                -DETAIL_PAGE_SCROLL_PX
+            };
+            self.scroll_detail_images_by(delta);
+            window.focus(&self.keyboard_focus, cx);
+            cx.notify();
+            return;
+        }
+
+        if let Some(index) = self
+            .keyboard
+            .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout())
+        {
+            if self.keyboard.region() == KeyboardRegion::Favorites {
+                let snapped =
+                    step_matching_index(Some(index), self.editor.rows.len(), down, |ix| {
+                        matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+                    });
+                self.keyboard.set_favorites_cursor(snapped);
+                if let Some(ix) = snapped {
+                    self.reveal_keyboard_index(KeyboardRegion::Favorites, ix);
+                }
+            } else {
+                self.reveal_keyboard_index(self.keyboard.region(), index);
+            }
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn handle_move_edge(&mut self, end: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Content
+            && matches!(self.nav.page, Page::IllustDetail(_))
+        {
+            if end {
+                if let Some(last) = self.detail.page_urls.len().checked_sub(1) {
+                    self.detail.images_scroll.scroll_to_reveal_item(last);
+                }
+            } else {
+                self.detail.images_scroll.scroll_to(ListOffset::default());
+            }
+            window.focus(&self.keyboard_focus, cx);
+            cx.notify();
+            return;
+        }
+
+        let target = if self.keyboard.region() == KeyboardRegion::Favorites {
+            let next = step_matching_index(None, self.editor.rows.len(), !end, |ix| {
+                matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+            });
+            let _ = self
+                .keyboard
+                .focus_region(KeyboardRegion::Favorites, self.region_layout());
+            self.keyboard.set_favorites_cursor(next);
+            next
+        } else {
+            self.keyboard.move_to_edge(end, self.region_layout())
+        };
+
+        if let Some(index) = target {
+            self.reveal_keyboard_index(self.keyboard.region(), index);
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn reveal_keyboard_index(&self, region: KeyboardRegion, index: usize) {
+        match region {
+            KeyboardRegion::Sidebar => {
+                if let Some(artist_ix) = index.checked_sub(Page::SIDEBAR_NAV.len()) {
+                    self.following_scroll
+                        .scroll_to_item(artist_ix, ScrollStrategy::Nearest);
+                }
+            }
+            KeyboardRegion::Favorites => {
+                self.editor
+                    .scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+            KeyboardRegion::Content => match self.nav.page {
+                Page::Bookmarks => {
+                    let row = index / GRID_COLUMNS;
+                    self.content_scroll
+                        .scroll_to_reveal_item(row.saturating_add(1));
+                }
+                Page::Home => {
+                    let row = index / GRID_COLUMNS;
+                    self.feeds
+                        .home
+                        .scroll
+                        .scroll_to_reveal_item(row.saturating_add(1));
+                }
+                Page::Rankings => {
+                    let row = index / GRID_COLUMNS;
+                    self.feeds
+                        .rankings
+                        .scroll
+                        .scroll_to_reveal_item(row.saturating_add(1));
+                }
+                Page::Feed => {
+                    let row = index / GRID_COLUMNS;
+                    self.feeds
+                        .feed
+                        .scroll
+                        .scroll_to_reveal_item(row.saturating_add(1));
+                }
+                Page::Search => match self.search.tab {
+                    SearchTab::Illustrations if !self.search.query.word.trim().is_empty() => {
+                        let row = index / GRID_COLUMNS;
+                        self.search
+                            .illusts_scroll
+                            .scroll_to_reveal_item(row.saturating_add(1));
+                    }
+                    SearchTab::Users => {
+                        self.search
+                            .users_scroll
+                            .scroll_to_reveal_item(index.saturating_add(1));
+                    }
+                    SearchTab::Illustrations => {}
+                },
+                Page::Artist(_) => match self.artist.tab {
+                    ArtistTab::Similar => {
+                        self.artist
+                            .similar_scroll
+                            .scroll_to_reveal_item(index.saturating_add(1));
+                    }
+                    tab => {
+                        if let Some(feed) = self.artist.works_feed(tab) {
+                            let row = index / GRID_COLUMNS;
+                            feed.scroll.scroll_to_reveal_item(row.saturating_add(1));
+                        }
+                    }
+                },
+                Page::IllustDetail(_) => {}
+            },
+        }
+    }
+
+    fn focused_content_illust_id(&self) -> Option<i64> {
+        let index = self.keyboard.cursor(KeyboardRegion::Content)?;
+        match self.nav.page {
+            Page::Bookmarks => {
+                let illust_idx = *self.browse.illust_indices.get(index)?;
+                self.browse.index.as_ref()?.illust(illust_idx).map(|c| c.id)
+            }
+            Page::Home => self.feeds.home.illusts.get(index).map(|i| i.id),
+            Page::Rankings => self.feeds.rankings.illusts.get(index).map(|i| i.id),
+            Page::Feed => self.feeds.feed.illusts.get(index).map(|i| i.id),
+            Page::Search if self.search.tab == SearchTab::Illustrations => {
+                if self.search.query.word.trim().is_empty() {
+                    self.search.trending.get(index).map(|t| t.illust.id)
+                } else {
+                    self.search.visible_illusts.get(index).map(|i| i.id)
+                }
+            }
+            Page::Artist(_) => self
+                .artist
+                .works_feed(self.artist.tab)
+                .and_then(|feed| feed.illusts.get(index))
+                .map(|i| i.id),
+            _ => None,
+        }
+    }
+
+    fn focused_content_remote_illust(&self) -> Option<&PixivIllust> {
+        let index = self.keyboard.cursor(KeyboardRegion::Content)?;
+        match self.nav.page {
+            Page::Home => self.feeds.home.illusts.get(index),
+            Page::Rankings => self.feeds.rankings.illusts.get(index),
+            Page::Feed => self.feeds.feed.illusts.get(index),
+            Page::Search if self.search.tab == SearchTab::Illustrations => {
+                if self.search.query.word.trim().is_empty() {
+                    self.search.trending.get(index).map(|t| &t.illust)
+                } else {
+                    self.search.visible_illusts.get(index)
+                }
+            }
+            Page::Artist(_) => self
+                .artist
+                .works_feed(self.artist.tab)
+                .and_then(|feed| feed.illusts.get(index)),
+            _ => None,
+        }
+    }
+
+    fn handle_open_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keyboard.region() {
+            KeyboardRegion::Sidebar => {
+                if !self.keyboard.is_visible() {
+                    return;
+                }
+                let Some(index) = self.keyboard.cursor(KeyboardRegion::Sidebar) else {
+                    return;
+                };
+                if let Some((_, _, page)) = Page::SIDEBAR_NAV.get(index) {
+                    self.navigate_to(page.clone(), cx);
+                    self.keyboard.set_region(KeyboardRegion::Content);
+                } else if let Some(artist) = index
+                    .checked_sub(Page::SIDEBAR_NAV.len())
+                    .and_then(|ix| self.browse.followed_artists.get(ix))
+                {
+                    let artist_id = artist.user_id;
+                    self.navigate_to(Page::Artist(artist_id), cx);
+                    self.keyboard.set_region(KeyboardRegion::Content);
+                }
+            }
+            KeyboardRegion::Favorites => {
+                if let Some(illust_id) = self.editor.illust.as_ref().map(|i| i.id) {
+                    self.open_illust_from_active_list(illust_id, cx);
+                    self.keyboard.set_region(KeyboardRegion::Content);
+                }
+            }
+            KeyboardRegion::Content => {
+                if matches!(self.nav.page, Page::IllustDetail(_)) {
+                    self.open_detail_lightbox(0, window, cx);
+                    return;
+                }
+                if !self.keyboard.is_visible() {
+                    return;
+                }
+                let Some(index) = self.keyboard.cursor(KeyboardRegion::Content) else {
+                    return;
+                };
+                match self.nav.page {
+                    Page::Search
+                        if self.search.tab == SearchTab::Illustrations
+                            && self.search.query.word.trim().is_empty() =>
+                    {
+                        if let Some(tag) = self.search.trending.get(index).map(|t| t.tag.clone()) {
+                            self.open_search_tag(&tag, window, cx);
+                        }
+                    }
+                    Page::Search if self.search.tab == SearchTab::Users => {
+                        if let Some(uid) = self.search.users.get(index).map(|u| u.user.id) {
+                            self.navigate_to(Page::Artist(uid), cx);
+                        }
+                    }
+                    Page::Artist(_) if self.artist.tab == ArtistTab::Similar => {
+                        if let Some(uid) = self.artist.similar.get(index).map(|u| u.user.id) {
+                            self.navigate_to(Page::Artist(uid), cx);
+                        }
+                    }
+                    _ => {
+                        if let Some(illust_id) = self.focused_content_illust_id() {
+                            self.open_illust_from_active_list(illust_id, cx);
+                        }
+                    }
+                }
+            }
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    fn handle_open_artist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let artist_id = match self.keyboard.region() {
+            KeyboardRegion::Favorites => self.editor.illust.as_ref().map(|i| i.user.id),
+            KeyboardRegion::Content => match self.nav.page {
+                Page::IllustDetail(_) => self.detail.illust.as_ref().map(|i| i.user.id),
+                Page::Bookmarks => self
+                    .keyboard
+                    .cursor(KeyboardRegion::Content)
+                    .and_then(|ix| {
+                        let illust_idx = *self.browse.illust_indices.get(ix)?;
+                        self.browse
+                            .index
+                            .as_ref()?
+                            .illust(illust_idx)
+                            .map(|c| c.user_id)
+                    }),
+                _ => self.focused_content_remote_illust().map(|i| i.user.id),
+            },
+            KeyboardRegion::Sidebar => None,
+        };
+        if let Some(uid) = artist_id {
+            self.navigate_to(Page::Artist(uid), cx);
+            self.keyboard.set_region(KeyboardRegion::Content);
+            window.focus(&self.keyboard_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_add_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keyboard.region() {
+            KeyboardRegion::Favorites => {
+                if !self.keyboard.is_visible() {
+                    return;
+                }
+                if let Some(index) = self.keyboard.cursor(KeyboardRegion::Favorites)
+                    && let Some(EditorTagRow::Tag { name, .. }) = self.editor.rows.get(index)
+                {
+                    let tag_name = name.clone();
+                    self.toggle_editor_tag(&tag_name, cx);
+                }
+            }
+            KeyboardRegion::Content => {
+                if let Page::IllustDetail(illust_id) = self.nav.page {
+                    self.on_card_favorite_clicked(illust_id, cx);
+                    window.focus(&self.keyboard_focus, cx);
+                    return;
+                }
+                if !self.keyboard.is_visible() {
+                    return;
+                }
+                if self.nav.page == Page::Search
+                    && self.search.tab == SearchTab::Illustrations
+                    && self.search.query.word.trim().is_empty()
+                {
+                    if let Some(illust_id) = self.focused_content_illust_id() {
+                        self.open_illust_from_active_list(illust_id, cx);
+                    }
+                    window.focus(&self.keyboard_focus, cx);
+                    return;
+                }
+                if let Some(illust_id) = self.focused_content_illust_id() {
+                    if self.nav.page == Page::Bookmarks {
+                        self.open_bookmark_editor_by_id(illust_id, cx);
+                    } else {
+                        self.on_card_favorite_clicked(illust_id, cx);
+                    }
+                }
+            }
+            KeyboardRegion::Sidebar => {}
+        }
+        window.focus(&self.keyboard_focus, cx);
+    }
+
+    fn handle_unbookmark_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Favorites && self.editor.is_bookmarked {
+            self.remove_editor_bookmark(cx);
+            window.focus(&self.keyboard_focus, cx);
+        }
+    }
+
+    fn handle_follow_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.nav.page, Page::Artist(_))
+            && (self.artist.tab != ArtistTab::Similar || !self.keyboard.is_visible())
+        {
+            self.click_artist_profile_follow(false, cx);
+            window.focus(&self.keyboard_focus, cx);
+            return;
+        }
+
+        let target_user = if self.keyboard.region() == KeyboardRegion::Favorites {
+            self.editor.illust.as_ref().map(|i| i.user.clone())
+        } else if matches!(self.nav.page, Page::IllustDetail(_)) {
+            self.detail.illust.as_ref().map(|i| i.user.clone())
+        } else if self.keyboard.is_visible() {
+            match self.nav.page {
+                Page::Search if self.search.tab == SearchTab::Users => self
+                    .keyboard
+                    .cursor(KeyboardRegion::Content)
+                    .and_then(|ix| self.search.users.get(ix))
+                    .map(|u| u.user.clone()),
+                Page::Artist(_) if self.artist.tab == ArtistTab::Similar => self
+                    .keyboard
+                    .cursor(KeyboardRegion::Content)
+                    .and_then(|ix| self.artist.similar.get(ix))
+                    .map(|u| u.user.clone()),
+                _ => self.focused_content_remote_illust().map(|i| i.user.clone()),
+            }
+        } else {
+            None
+        };
+
+        if let Some(user) = target_user {
+            let currently_followed = self.is_artist_followed(user.id, user.is_followed);
+            self.toggle_follow_artist(
+                user.id,
+                user.name,
+                user.account,
+                user.profile_image_urls.medium,
+                !currently_followed,
+                BookmarkRestrict::Public,
+                cx,
+            );
+            window.focus(&self.keyboard_focus, cx);
+        }
+    }
+
+    fn handle_toggle_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard.region() == KeyboardRegion::Favorites && self.editor.is_bookmarked {
+            self.toggle_editor_visibility(cx);
+        } else if matches!(self.nav.page, Page::Artist(_)) {
+            self.click_artist_profile_follow(true, cx);
+        } else if let Page::IllustDetail(illust_id) = self.nav.page
+            && self.editor.is_bookmarked
+            && self.editor.illust.as_ref().map(|i| i.id) == Some(illust_id)
+        {
+            self.toggle_editor_visibility(cx);
+        }
+        window.focus(&self.keyboard_focus, cx);
+    }
+
+    fn change_tab_from_keyboard(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match self.nav.page {
+            Page::Rankings => {
+                let modes = if self.feeds.ranking_r18 {
+                    RankingMode::R18
+                } else {
+                    RankingMode::GENERAL
+                };
+                if let Some(pos) = modes.iter().position(|&m| m == self.feeds.ranking_mode)
+                    && let Some(next_ix) = step_slice_index(pos, modes.len(), forward)
+                    && let Some(&next_mode) = modes.get(next_ix)
+                {
+                    self.keyboard.clear_content_cursor();
+                    self.select_ranking_mode(next_mode, cx);
+                }
+            }
+            Page::Feed => {
+                let scopes = FollowRestrict::ALL;
+                if let Some(pos) = scopes.iter().position(|&r| r == self.feeds.feed_restrict)
+                    && let Some(next_ix) = step_slice_index(pos, scopes.len(), forward)
+                    && let Some(&next_scope) = scopes.get(next_ix)
+                {
+                    self.keyboard.clear_content_cursor();
+                    self.select_feed_restrict(next_scope, cx);
+                }
+            }
+            Page::Search => {
+                let next = match self.search.tab {
+                    SearchTab::Illustrations => SearchTab::Users,
+                    SearchTab::Users => SearchTab::Illustrations,
+                };
+                self.keyboard.clear_content_cursor();
+                self.set_search_tab(next, cx);
+            }
+            Page::Artist(_) => {
+                const TABS: &[ArtistTab] = &[
+                    ArtistTab::Illustrations,
+                    ArtistTab::Manga,
+                    ArtistTab::Bookmarks,
+                    ArtistTab::Similar,
+                ];
+                if let Some(pos) = TABS.iter().position(|&t| t == self.artist.tab)
+                    && let Some(next_ix) = step_slice_index(pos, TABS.len(), forward)
+                    && let Some(&next_tab) = TABS.get(next_ix)
+                {
+                    self.keyboard.clear_content_cursor();
+                    self.set_artist_tab(next_tab, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shortcut_bindings, step_slice_index};
+
+    #[test]
+    fn shortcut_bindings_parse_cleanly() {
+        assert!(!shortcut_bindings().is_empty());
+    }
+
+    #[test]
+    fn step_slice_index_wraps_both_directions() {
+        assert_eq!(step_slice_index(0, 4, true), Some(1));
+        assert_eq!(step_slice_index(3, 4, true), Some(0));
+        assert_eq!(step_slice_index(0, 4, false), Some(3));
+        assert_eq!(step_slice_index(2, 4, false), Some(1));
+        assert_eq!(step_slice_index(0, 1, true), None);
+    }
+}

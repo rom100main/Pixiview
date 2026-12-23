@@ -290,7 +290,7 @@ impl WorkspaceView {
         self.load_artist_works_tab(ArtistTab::Illustrations, false, cx);
     }
 
-    pub(super) fn set_artist_tab(&mut self, tab: ArtistTab, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn set_artist_tab(&mut self, tab: ArtistTab, cx: &mut Context<Self>) {
         if self.artist.tab == tab {
             return;
         }
@@ -486,7 +486,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn click_artist_profile_follow(
+    pub(in crate::ui) fn click_artist_profile_follow(
         &mut self,
         clicked_private: bool,
         cx: &mut Context<Self>,

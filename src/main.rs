@@ -93,6 +93,7 @@ fn main() {
         .with_http_client(http_client)
         .run(|cx| {
             gpui_kit::init(cx);
+            ui::init_shortcuts(cx);
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
             // Pixiv Blue (#0096FA) is the product accent; the rest uses semantic dark theme roles.
             gpui_kit::component::Theme::update(cx, |theme| {
@@ -142,6 +143,7 @@ fn main() {
                 window.set_window_title("Pixiview");
                 let view = cx.new(|cx| ui::WorkspaceView::new(client, store, window, cx));
                 view.update(cx, |view, cx| {
+                    view.focus_keyboard(window, cx);
                     if !view.restore_saved_session(window, cx) {
                         view.start_login(window, cx);
                     }

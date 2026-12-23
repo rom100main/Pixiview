@@ -26,6 +26,7 @@ use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
 impl WorkspaceView {
@@ -247,7 +248,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_trending_tag_card(ix: usize, trend: &TrendingTag, cx: &Context<Self>) -> AnyElement {
+    fn render_trending_tag_card(
+        ix: usize,
+        trend: &TrendingTag,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let tag = trend.tag.clone();
         let illust_id = trend.illust.id;
         let illust_tooltip = if trend.illust.title.trim().is_empty() {
@@ -335,6 +341,16 @@ impl WorkspaceView {
                         )
                     }),
             )
+            .when(focused, |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(radius)
+                        .border_2()
+                        .border_color(cx.theme().primary),
+                )
+            })
             .into_any_element()
     }
 
@@ -369,7 +385,8 @@ impl WorkspaceView {
 
         let mut wrap = h_flex().w_full().flex_wrap().gap_2p5();
         for (ix, trend) in self.search.trending.iter().enumerate() {
-            wrap = wrap.child(Self::render_trending_tag_card(ix, trend, cx));
+            let focused = self.keyboard.is_focused(KeyboardRegion::Content, ix);
+            wrap = wrap.child(Self::render_trending_tag_card(ix, trend, focused, cx));
         }
 
         section.child(wrap).into_any_element()
@@ -454,6 +471,7 @@ impl WorkspaceView {
         }
 
         let range = row_slice_range(row_index, total);
+        let start_idx = range.start;
         let rendered_count = range.len();
         let mut row = h_flex()
             .w_full()
@@ -462,9 +480,11 @@ impl WorkspaceView {
             .pb(px(GRID_GAP_PX));
 
         if let Some(slice) = self.search.visible_illusts.get(range) {
-            for illust in slice {
+            for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
+                let item_ix = start_idx.saturating_add(offset);
                 let opts = CardOptions {
+                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
                     id_prefix: "search",
                     ..CardOptions::BROWSE
                 };
@@ -571,12 +591,14 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
+        let focused = self.keyboard.is_focused(KeyboardRegion::Content, user_idx);
         let is_last = user_idx.saturating_add(1) == total;
         v_flex()
             .w_full()
             .child(render_artist_row(
                 preview,
                 followed,
+                focused,
                 self.search.last_artist_tile_px,
                 "search-u",
                 cx,

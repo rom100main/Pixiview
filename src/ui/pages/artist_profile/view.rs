@@ -28,6 +28,7 @@ use crate::ui::WorkspaceView;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::html_text::clean_pixiv_html;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
 const ARTIST_BANNER_HEIGHT_PX: f32 = 164.0;
@@ -448,6 +449,7 @@ impl WorkspaceView {
         }
 
         let range = row_slice_range(row_index, total);
+        let start_idx = range.start;
         let rendered_count = range.len();
         let mut row = h_flex()
             .w_full()
@@ -456,14 +458,14 @@ impl WorkspaceView {
             .pb(px(GRID_GAP_PX));
 
         if let Some(slice) = feed.illusts.get(range) {
-            for illust in slice {
+            for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
-                row = row.child(render_illust_card(
-                    &data,
-                    tile_px,
-                    CardOptions::ARTIST_WORK,
-                    cx,
-                ));
+                let item_ix = start_idx.saturating_add(offset);
+                let opts = CardOptions {
+                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                    ..CardOptions::ARTIST_WORK
+                };
+                row = row.child(render_illust_card(&data, tile_px, opts, cx));
             }
         }
         for _ in 0..GRID_COLUMNS.saturating_sub(rendered_count) {
@@ -503,12 +505,14 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
+        let focused = self.keyboard.is_focused(KeyboardRegion::Content, sim_idx);
         let is_last = sim_idx.saturating_add(1) == total;
         v_flex()
             .w_full()
             .child(render_artist_row(
                 preview,
                 followed,
+                focused,
                 self.artist.last_artist_tile_px,
                 "artist-sim",
                 cx,

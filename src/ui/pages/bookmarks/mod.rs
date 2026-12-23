@@ -22,6 +22,7 @@ use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, 
 
 use crate::ui::WorkspaceView;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, row_slice_range};
 
 pub(super) const CHIP_ROW_HEIGHT_PX: f32 = 28.0;
@@ -61,6 +62,7 @@ impl WorkspaceView {
 
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let range = row_slice_range(row_index, self.browse.illust_indices.len());
+        let start_idx = range.start;
         let rendered_count = range.len();
         let mut row = h_flex()
             .w_full()
@@ -72,15 +74,15 @@ impl WorkspaceView {
             self.browse.index.as_ref(),
             self.browse.illust_indices.get(range),
         ) {
-            for &illust_idx in slice {
+            for (offset, &illust_idx) in slice.iter().enumerate() {
                 if let Some(illust) = index.illust(illust_idx) {
                     let data = CardData::from_local(illust);
-                    row = row.child(render_illust_card(
-                        &data,
-                        tile_px,
-                        CardOptions::BOOKMARKS,
-                        cx,
-                    ));
+                    let item_ix = start_idx.saturating_add(offset);
+                    let opts = CardOptions {
+                        focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
+                        ..CardOptions::BOOKMARKS
+                    };
+                    row = row.child(render_illust_card(&data, tile_px, opts, cx));
                 }
             }
         }

@@ -188,14 +188,22 @@ impl WorkspaceView {
     }
 
     /// Opens an illustration in the right-hand favorites editor and hydrates its bookmark tags.
-    pub(super) fn open_bookmark_editor_by_id(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_bookmark_editor_by_id(
+        &mut self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
         let cached = self.find_cached_illust(illust_id);
         self.load_bookmark_editor(illust_id, cached, false, cx);
     }
 
     /// Handles clicking the heart button on a card: if unbookmarked, adds the bookmark first
     /// and opens it in the right sidebar; if already bookmarked, opens it directly in the editor.
-    pub(super) fn on_card_favorite_clicked(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn on_card_favorite_clicked(
+        &mut self,
+        illust_id: i64,
+        cx: &mut Context<Self>,
+    ) {
         let cached = self.find_cached_illust(illust_id);
         let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
         if needs_add {
@@ -348,7 +356,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn toggle_editor_tag(&mut self, tag_name: &str, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_editor_tag(&mut self, tag_name: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
             .editor
             .selected_tags
@@ -368,7 +376,7 @@ impl WorkspaceView {
         self.persist_editor_bookmark(cx);
     }
 
-    pub(super) fn toggle_editor_visibility(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_editor_visibility(&mut self, cx: &mut Context<Self>) {
         self.editor.restrict = match self.editor.restrict {
             BookmarkRestrict::Public => BookmarkRestrict::Private,
             BookmarkRestrict::Private => BookmarkRestrict::Public,
@@ -377,7 +385,7 @@ impl WorkspaceView {
         self.persist_editor_bookmark(cx);
     }
 
-    pub(super) fn remove_editor_bookmark(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn remove_editor_bookmark(&mut self, cx: &mut Context<Self>) {
         let Some(illust) = self.editor.illust.clone() else {
             return;
         };

@@ -20,6 +20,7 @@ use crate::pixiv::{FollowRestrict, RankingMode};
 use crate::ui::WorkspaceView;
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::remote_feed::FeedKind;
+use crate::ui::keyboard::KeyboardRegion;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
 impl WorkspaceView {
@@ -264,9 +265,10 @@ impl WorkspaceView {
         if let Some(slice) = state.illusts.get(range) {
             for (offset, illust) in slice.iter().enumerate() {
                 let data = CardData::from_remote(illust);
-                let rank_badge = (kind == FeedKind::Rankings)
-                    .then(|| start_idx.saturating_add(offset).saturating_add(1));
+                let item_ix = start_idx.saturating_add(offset);
+                let rank_badge = (kind == FeedKind::Rankings).then(|| item_ix.saturating_add(1));
                 let opts = CardOptions {
+                    focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
                     rank_badge,
                     id_prefix,
                     ..CardOptions::BROWSE

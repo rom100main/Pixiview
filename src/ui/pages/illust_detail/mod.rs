@@ -470,7 +470,7 @@ impl WorkspaceView {
     }
 
     /// Steps to a Previous / Next neighbor while keeping the existing source context list.
-    pub(super) fn open_neighbor_illust(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_neighbor_illust(&mut self, illust_id: i64, cx: &mut Context<Self>) {
         self.navigate_to(Page::IllustDetail(illust_id), cx);
     }
 
@@ -662,7 +662,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn like_current_illust(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn like_current_illust(&mut self, cx: &mut Context<Self>) {
         let Some(illust_id) = self.detail.illust_id else {
             return;
         };
@@ -702,7 +702,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn save_current_illust(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn save_current_illust(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.detail.save_status, SaveStatus::Idle) {
             return;
         }

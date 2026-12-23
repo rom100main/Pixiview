@@ -2,11 +2,14 @@
 mod auth;
 mod components;
 mod favorites_panel;
+mod keyboard;
 mod navigation;
 mod pages;
 mod projection;
 mod shell;
 mod sync;
+
+pub use self::keyboard::init_shortcuts;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +27,7 @@ use gpui_kit::{
 use self::auth::AuthState;
 use self::components::remote_feed::{FeedKind, RemoteFeeds};
 use self::favorites_panel::BookmarkEditorState;
+use self::keyboard::KeyboardNavigation;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
 use self::pages::artist_profile::ArtistProfileState;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
@@ -117,6 +121,7 @@ pub struct WorkspaceView {
     store: BookmarkStore,
     window_handle: AnyWindowHandle,
     nav: NavState,
+    keyboard: KeyboardNavigation,
     auth: AuthState,
     sync: SyncState,
     browse: BrowseState,
@@ -136,6 +141,7 @@ pub struct WorkspaceView {
     tag_list_scroll: UniformListScrollHandle,
     artist_list_scroll: UniformListScrollHandle,
     content_scroll: ListState,
+    keyboard_focus: FocusHandle,
     lightbox_focus: FocusHandle,
     synced_grid_rows: usize,
     last_tile_px: f32,
@@ -199,6 +205,7 @@ impl WorkspaceView {
             store,
             window_handle: window.window_handle(),
             nav: NavState::default(),
+            keyboard: KeyboardNavigation::default(),
             auth: AuthState::default(),
             sync: SyncState::default(),
             browse: BrowseState::default(),
@@ -218,6 +225,7 @@ impl WorkspaceView {
             tag_list_scroll: UniformListScrollHandle::new(),
             artist_list_scroll: UniformListScrollHandle::new(),
             content_scroll: ListState::new(1, ListAlignment::Top, px(360.)),
+            keyboard_focus: cx.focus_handle(),
             lightbox_focus: cx.focus_handle(),
             synced_grid_rows: 0,
             last_tile_px: 150.0,
@@ -261,9 +269,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub fn focus_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.keyboard_focus, cx);
+    }
+
     pub(super) fn on_page_entered(&mut self, cx: &mut Context<Self>) {
         self.dismiss_autocomplete(cx);
         self.close_detail_lightbox(cx);
+        self.keyboard.clear_content_cursor();
         match self.nav.page {
             Page::Home => self.ensure_feed_loaded(FeedKind::Home, cx),
             Page::Rankings => self.ensure_feed_loaded(FeedKind::Rankings, cx),

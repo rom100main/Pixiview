@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 
 use super::components::remote_feed::FeedKind;
+use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
@@ -153,60 +154,75 @@ impl WorkspaceView {
 
     fn render_followed_artist_row(
         &self,
+        row_index: usize,
         artist: &FollowedArtistRow,
         cx: &Context<Self>,
     ) -> AnyElement {
         let artist_id = artist.user_id;
         let active = self.nav.page == Page::Artist(artist_id);
+        let sidebar_ix = Page::SIDEBAR_NAV.len().saturating_add(row_index);
+        let focused = self
+            .keyboard
+            .is_focused(KeyboardRegion::Sidebar, sidebar_ix);
         div()
             .pb_1()
             .child(
-                Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
-                    .ghost()
+                div()
                     .w_full()
-                    .justify_start()
-                    .selected(active)
-                    .accessibility_label(artist.name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_to(Page::Artist(artist_id), cx);
-                    }))
+                    .rounded(cx.theme().radius)
+                    .when(focused, |row| {
+                        row.border_1()
+                            .border_color(cx.theme().primary)
+                            .bg(cx.theme().primary.opacity(0.14))
+                    })
                     .child(
-                        h_flex()
+                        Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
+                            .ghost()
                             .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap_2()
+                            .justify_start()
+                            .selected(active)
+                            .accessibility_label(artist.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate_to(Page::Artist(artist_id), cx);
+                            }))
                             .child(
-                                Avatar::new()
-                                    .size(rems(1.3))
-                                    .flex_shrink_0()
-                                    .name(artist.name.clone())
-                                    .placeholder(IconName::UserRound)
-                                    .when_some(
-                                        artist.profile_image_url.as_deref(),
-                                        |avatar, url| {
-                                            avatar.src(SharedString::from(url.to_owned()))
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
+                                h_flex()
+                                    .w_full()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_sm()
-                                    .child(artist.name.clone()),
-                            )
-                            .when(artist.bookmark_count > 0, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(artist.bookmark_count.to_string()),
-                                )
-                            }),
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Avatar::new()
+                                            .size(rems(1.3))
+                                            .flex_shrink_0()
+                                            .name(artist.name.clone())
+                                            .placeholder(IconName::UserRound)
+                                            .when_some(
+                                                artist.profile_image_url.as_deref(),
+                                                |avatar, url| {
+                                                    avatar.src(SharedString::from(url.to_owned()))
+                                                },
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_sm()
+                                            .child(artist.name.clone()),
+                                    )
+                                    .when(artist.bookmark_count > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(artist.bookmark_count.to_string()),
+                                        )
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()
@@ -225,26 +241,37 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(cx.theme().border);
 
-        for (label, icon, page) in Page::SIDEBAR_NAV {
+        for (nav_ix, (label, icon, page)) in Page::SIDEBAR_NAV.iter().enumerate() {
             let target = page.clone();
             let active = self.nav.page == *page;
+            let focused = self.keyboard.is_focused(KeyboardRegion::Sidebar, nav_ix);
             side = side.child(
-                Button::new(SharedString::from(format!("nav-{label}")))
-                    .ghost()
+                div()
                     .w_full()
-                    .justify_start()
-                    .selected(active)
-                    .accessibility_label(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_to(target.clone(), cx);
-                    }))
+                    .rounded(cx.theme().radius)
+                    .when(focused, |row| {
+                        row.border_1()
+                            .border_color(cx.theme().primary)
+                            .bg(cx.theme().primary.opacity(0.14))
+                    })
                     .child(
-                        h_flex()
+                        Button::new(SharedString::from(format!("nav-{label}")))
+                            .ghost()
                             .w_full()
-                            .items_center()
-                            .gap_2p5()
-                            .child(Icon::new(*icon).small())
-                            .child(*label),
+                            .justify_start()
+                            .selected(active)
+                            .accessibility_label(*label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate_to(target.clone(), cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(Icon::new(*icon).small())
+                                    .child(*label),
+                            ),
                     ),
             );
         }
@@ -287,7 +314,7 @@ impl WorkspaceView {
                                 range
                                     .filter_map(|ix| {
                                         let artist = this.browse.followed_artists.get(ix)?;
-                                        Some(this.render_followed_artist_row(artist, cx))
+                                        Some(this.render_followed_artist_row(ix, artist, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -469,7 +496,10 @@ impl Render for WorkspaceView {
         self.sync_search_lists(window);
         self.sync_detail_lists(window);
         self.sync_artist_lists(window);
-        v_flex()
+        let root = v_flex()
+            .id("pixiview-workspace")
+            .key_context(self.workspace_key_context())
+            .track_focus(&self.keyboard_focus)
             .relative()
             .size_full()
             .bg(cx.theme().background)
@@ -481,6 +511,7 @@ impl Render for WorkspaceView {
             })
             .when_some(self.render_illust_lightbox(cx), |root, lightbox| {
                 root.child(lightbox)
-            })
+            });
+        Self::bind_keyboard_actions(root, cx)
     }
 }

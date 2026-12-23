@@ -190,7 +190,7 @@ impl LightboxState {
 }
 
 impl WorkspaceView {
-    pub(super) fn open_detail_lightbox(
+    pub(in crate::ui) fn open_detail_lightbox(
         &mut self,
         index: usize,
         window: &mut Window,
@@ -222,6 +222,7 @@ impl WorkspaceView {
         let changed = match action {
             LightboxAction::Close => {
                 self.close_detail_lightbox(cx);
+                window.focus(&self.keyboard_focus, cx);
                 return;
             }
             LightboxAction::PrevPage => self.detail.lightbox.step_page(-1, total),

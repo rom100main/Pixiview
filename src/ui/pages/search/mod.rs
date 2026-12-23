@@ -329,7 +329,7 @@ impl WorkspaceView {
         }));
     }
 
-    pub(super) fn set_search_tab(&mut self, tab: SearchTab, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn set_search_tab(&mut self, tab: SearchTab, cx: &mut Context<Self>) {
         if self.search.tab == tab {
             return;
         }

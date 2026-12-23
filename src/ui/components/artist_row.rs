@@ -156,6 +156,7 @@ fn render_artist_info_column(
 pub fn render_artist_row(
     preview: &UserPreview,
     is_followed: bool,
+    focused: bool,
     tile_px: f32,
     id_prefix: &'static str,
     cx: &Context<WorkspaceView>,
@@ -225,8 +226,16 @@ pub fn render_artist_row(
                 .justify_between()
                 .rounded(radius)
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary.opacity(0.25))
+                .border_color(if focused {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .bg(if focused {
+                    cx.theme().primary.opacity(0.12)
+                } else {
+                    cx.theme().secondary.opacity(0.25)
+                })
                 .child(
                     h_flex()
                         .flex_1()
