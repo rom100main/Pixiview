@@ -6,6 +6,7 @@ use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    scroll::Scrollbar,
     spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -21,6 +22,7 @@ pub const LIGHTBOX_ZOOM_MIN_PCT: u16 = 50;
 pub const LIGHTBOX_ZOOM_MAX_PCT: u16 = 400;
 pub const LIGHTBOX_ZOOM_DEFAULT_PCT: u16 = 100;
 pub const LIGHTBOX_ZOOM_STEP_PCT: u16 = 25;
+const LIGHTBOX_ZOOM_PADDING_PX: f32 = 96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LightboxAction {
@@ -148,6 +150,9 @@ impl LightboxState {
             return false;
         }
         self.zoom_pct = next;
+        if self.zoom_pct <= LIGHTBOX_ZOOM_DEFAULT_PCT {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
         true
     }
 
@@ -161,11 +166,26 @@ impl LightboxState {
     }
 
     #[must_use]
-    pub fn image_box_size(&self) -> (f32, f32) {
+    pub fn image_box_size(&self, natural_size: Option<(f32, f32)>) -> (f32, f32) {
         let fit_w = (self.viewport_width - 128.0).max(200.0);
         let fit_h = (self.viewport_height - 96.0).max(200.0);
+        let (base_w, base_h) = match natural_size {
+            Some((nw, nh)) if nw > 0.0 && nh > 0.0 => {
+                let ratio = (fit_w / nw).min(fit_h / nh);
+                (nw * ratio, nh * ratio)
+            }
+            _ => (fit_w, fit_h),
+        };
         let scale = f32::from(self.zoom_pct) / 100.0;
-        (fit_w * scale, fit_h * scale)
+        (base_w * scale, base_h * scale)
+    }
+
+    #[must_use]
+    pub fn scroll_content_size(&self, box_w: f32, box_h: f32) -> (f32, f32) {
+        (
+            (box_w + LIGHTBOX_ZOOM_PADDING_PX).max(self.viewport_width),
+            (box_h + LIGHTBOX_ZOOM_PADDING_PX).max(self.viewport_height),
+        )
     }
 }
 
@@ -377,11 +397,18 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    pub(in crate::ui) fn render_illust_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let index = self.detail.lightbox.page_index?;
-        let url = self.detail.page_urls.get(index)?.clone();
-        let total = self.detail.page_urls.len();
-        let (box_w, box_h) = self.detail.lightbox.image_box_size();
+    fn render_lightbox_canvas(&self, index: usize, url: String, cx: &Context<Self>) -> AnyElement {
+        let natural_size = if index == 0 {
+            self.detail.illust.as_ref().and_then(|illust| {
+                let w = u16::try_from(illust.width).ok().map(f32::from)?;
+                let h = u16::try_from(illust.height).ok().map(f32::from)?;
+                Some((w, h))
+            })
+        } else {
+            None
+        };
+        let (box_w, box_h) = self.detail.lightbox.image_box_size(natural_size);
+        let (content_w, content_h) = self.detail.lightbox.scroll_content_size(box_w, box_h);
         let is_zoomed = self.detail.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
         let radius = cx.theme().radius;
         let spinner_color = cx.theme().primary;
@@ -410,22 +437,34 @@ impl WorkspaceView {
                     }),
             );
 
-        let canvas = if is_zoomed {
+        if is_zoomed {
             div()
-                .id("lightbox-scroll-canvas")
+                .relative()
                 .size_full()
-                .overflow_scroll()
-                .track_scroll(&self.detail.lightbox.scroll)
                 .child(
                     div()
-                        .min_w_full()
-                        .min_h_full()
-                        .p_12()
+                        .id("lightbox-scroll-canvas")
+                        .size_full()
                         .flex()
-                        .items_start()
-                        .justify_start()
-                        .child(image_el),
+                        .overflow_scroll()
+                        .track_scroll(&self.detail.lightbox.scroll)
+                        .child(
+                            div()
+                                .id("lightbox-scroll-content")
+                                .w(px(content_w))
+                                .h(px(content_h))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_detail_lightbox(cx);
+                                }))
+                                .child(image_el),
+                        ),
                 )
+                .child(Scrollbar::vertical(&self.detail.lightbox.scroll))
+                .child(Scrollbar::horizontal(&self.detail.lightbox.scroll))
                 .into_any_element()
         } else {
             div()
@@ -434,9 +473,18 @@ impl WorkspaceView {
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_detail_lightbox(cx);
+                }))
                 .child(image_el)
                 .into_any_element()
-        };
+        }
+    }
+
+    pub(in crate::ui) fn render_illust_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let index = self.detail.lightbox.page_index?;
+        let url = self.detail.page_urls.get(index)?.clone();
+        let total = self.detail.page_urls.len();
 
         let mut overlay = div()
             .id("illust-lightbox-overlay")
@@ -447,10 +495,7 @@ impl WorkspaceView {
             .bg(black().opacity(0.92))
             .track_focus(&self.lightbox_focus)
             .on_key_down(cx.listener(Self::on_lightbox_key_down))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.close_detail_lightbox(cx);
-            }))
-            .child(canvas);
+            .child(self.render_lightbox_canvas(index, url, cx));
 
         if total > 1 {
             overlay = overlay
@@ -556,5 +601,26 @@ mod tests {
         );
         assert_eq!(classify_lightbox_key("=", Some("="), false), None);
         assert_eq!(classify_lightbox_key("left", None, true), None);
+    }
+
+    #[test]
+    fn zoomed_scroll_content_expands_both_horizontally_and_vertically() {
+        let mut lb = LightboxState::default();
+        lb.sync_viewport(1200.0, 800.0);
+        lb.open(0, 1);
+
+        let (fit_w, fit_h) = lb.image_box_size(Some((2000.0, 1200.0)));
+        assert!(fit_w <= 1200.0);
+        assert!(fit_h <= 800.0);
+
+        // Zoom to 200%: both axes must exceed the viewport so both horizontal and vertical scroll work.
+        for _ in 0..4 {
+            lb.zoom_in();
+        }
+        assert_eq!(lb.zoom_pct, 200);
+        let (zoom_w, zoom_h) = lb.image_box_size(Some((2000.0, 1200.0)));
+        let (content_w, content_h) = lb.scroll_content_size(zoom_w, zoom_h);
+        assert!(content_w > 1200.0);
+        assert!(content_h > 800.0);
     }
 }
