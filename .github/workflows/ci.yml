@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      dependencies: ${{ steps.filter.outputs.dependencies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Push to main diffs against the previous commit and needs git history.
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            code:
+              - "src/**"
+              - "benches/**"
+              - "build.rs"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - "clippy.toml"
+              - "packaging/**"
+              - "scripts/install-linux-build-dependencies.sh"
+              - ".github/workflows/ci.yml"
+            dependencies:
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "deny.toml"
+              - "LICENSE"
+              - "THIRD-PARTY-NOTICES.md"
+              - "assets/**"
+              - "packaging/icons/**"
+              - "scripts/licenses/**"
+              - "scripts/lib/tools.sh"
+              - "scripts/tool-versions.env"
+              - ".github/workflows/ci.yml"
+
+  check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: scripts/install-linux-build-dependencies.sh
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          active=$(rustup show active-toolchain | awk '{print $1}')
+          for tc in $(rustup toolchain list | awk '{print $1}'); do
+            if [ "$tc" != "$active" ]; then
+              rustup toolchain uninstall "$tc"
+            fi
+          done
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  licenses:
+    needs: changes
+    if: needs.changes.outputs.dependencies == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Load pinned tool versions
+        id: tools
+        run: tr -d '\r' < scripts/tool-versions.env | grep -E '^[A-Z0-9_]+=' >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          active=$(rustup show active-toolchain | awk '{print $1}')
+          for tc in $(rustup toolchain list | awk '{print $1}'); do
+            if [ "$tc" != "$active" ]; then
+              rustup toolchain uninstall "$tc"
+            fi
+          done
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: licenses-registry
+          cache-targets: false
+          cache-bin: false
+          cache-all-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install license tools
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@${{ steps.tools.outputs.CARGO_DENY_VERSION }},cargo-about@${{ steps.tools.outputs.CARGO_ABOUT_VERSION }}
+
+      - name: Check license compliance
+        run: scripts/licenses/check.sh
