@@ -2,8 +2,8 @@
 mod state;
 
 use gpui_kit::{
-    App, Context, Div, Focusable, InteractiveElement, KeyBinding, ListOffset, ScrollStrategy,
-    Stateful, Window, px,
+    App, Context, Div, Focusable, InteractiveElement, KeyBinding, KeyDownEvent, ListOffset,
+    ScrollStrategy, Stateful, Window, px,
 };
 
 use self::state::step_matching_index;
@@ -65,6 +65,7 @@ use action_defs::{
 #[must_use]
 pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
     let nav = Some("Pixiview && NavReady && !Input");
+    let non_fav_nav = Some("Pixiview && NavReady && !Input && !FavoritesRegion");
     let app = Some("Pixiview && NavReady");
     let input = Some("Pixiview && NavReady > Input");
 
@@ -90,9 +91,9 @@ pub(super) fn shortcut_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", AddAction, nav),
         KeyBinding::new("delete", UnbookmarkSelection, nav),
         KeyBinding::new("backspace", UnbookmarkSelection, nav),
-        KeyBinding::new("f", ToggleFollowArtist, nav),
-        KeyBinding::new("p", ToggleVisibility, nav),
-        KeyBinding::new("l", LikeIllust, nav),
+        KeyBinding::new("f", ToggleFollowArtist, non_fav_nav),
+        KeyBinding::new("p", ToggleVisibility, non_fav_nav),
+        KeyBinding::new("l", LikeIllust, non_fav_nav),
         KeyBinding::new("escape", DismissSelection, app),
         KeyBinding::new("escape", DismissSelection, input),
         KeyBinding::new("alt-left", NavigateBack, app),
@@ -136,9 +137,126 @@ impl WorkspaceView {
         } else if self.auth.login.is_none()
             && (self.auth.session.is_some() || self.browse.total_count > 0)
         {
-            "Pixiview NavReady"
+            if matches!(self.keyboard.region(), KeyboardRegion::Favorites) {
+                "Pixiview NavReady FavoritesRegion"
+            } else {
+                "Pixiview NavReady"
+            }
         } else {
             "Pixiview"
+        }
+    }
+
+    pub(in crate::ui) fn on_workspace_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.detail.lightbox.is_open()
+            || self.keyboard.region() != KeyboardRegion::Favorites
+            || self.editor.illust.is_none()
+        {
+            return;
+        }
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt || mods.function {
+            return;
+        }
+        if self
+            .editor_tag_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return;
+        }
+        let Some(key_char) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+        if key_char.is_empty() || key_char == " " || key_char.chars().any(char::is_control) {
+            return;
+        }
+        cx.stop_propagation();
+        let next_value = format!("{}{key_char}", self.editor_tag_input.read(cx).value());
+        self.editor_tag_input.update(cx, |input, cx| {
+            input.set_value(next_value.clone(), window, cx);
+        });
+        self.editor_tag_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        self.editor.tag_query = next_value;
+        self.editor.rebuild_rows();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn on_editor_filter_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let target = step_matching_index(None, self.editor.rows.len(), down, |ix| {
+            matches!(self.editor.rows.get(ix), Some(EditorTagRow::Tag { .. }))
+        });
+        let _ = self
+            .keyboard
+            .focus_region(KeyboardRegion::Favorites, self.region_layout());
+        self.keyboard.set_favorites_cursor(target);
+        if let Some(ix) = target {
+            self.reveal_keyboard_index(KeyboardRegion::Favorites, ix);
+        }
+        window.focus(&self.keyboard_focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn on_global_search_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search.autocomplete_open || self.search.autocomplete.is_empty() {
+            return;
+        }
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "down" => {
+                cx.stop_propagation();
+                self.search.step_autocomplete(true);
+                cx.notify();
+            }
+            "up" => {
+                cx.stop_propagation();
+                self.search.step_autocomplete(false);
+                cx.notify();
+            }
+            "enter" => {
+                if let Some(ix) = self.search.autocomplete_index
+                    && let Some(tag_name) = self.search.autocomplete.get(ix).map(|t| t.name.clone())
+                {
+                    cx.stop_propagation();
+                    self.search.autocomplete_open = false;
+                    self.search.autocomplete_index = None;
+                    self.open_search_tag(&tag_name, window, cx);
+                    window.focus(&self.keyboard_focus, cx);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -279,12 +397,7 @@ impl WorkspaceView {
             this.change_tab_from_keyboard(true, cx);
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-            let input = if this.nav.page == Page::Bookmarks {
-                &this.search_input
-            } else {
-                &this.global_search_input
-            };
-            input.read(cx).focus_handle(cx).focus(window, cx);
+            this.handle_focus_search(window, cx);
         }))
         .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
             this.keyboard.set_region(KeyboardRegion::Content);
@@ -305,6 +418,26 @@ impl WorkspaceView {
         .on_action(cx.listener(|this, _: &FocusFavorites, window, cx| {
             this.focus_keyboard_region(KeyboardRegion::Favorites, window, cx);
         }))
+    }
+
+    fn handle_focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.page == Page::Bookmarks {
+            self.search_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        } else {
+            if !self.search.autocomplete.is_empty()
+                && !self.global_search_input.read(cx).value().trim().is_empty()
+            {
+                self.search.autocomplete_open = true;
+            }
+            self.global_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn focus_keyboard_region(

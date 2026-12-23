@@ -18,7 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems, uniform_list,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems, transparent_black,
+    uniform_list,
 };
 
 use super::{EditorTagRow, MAX_BOOKMARK_TAGS};
@@ -65,63 +66,68 @@ impl WorkspaceView {
                 this.toggle_editor_tag(&tag_name, cx);
             }));
 
-        h_flex()
+        div()
             .w_full()
             .h(px(EDITOR_ROW_HEIGHT_PX))
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .pl_1()
-            .pr_4()
-            .rounded_sm()
-            .border_b_1()
-            .border_color(cx.theme().border.opacity(0.35))
-            .when(focused, |row| {
-                row.bg(cx.theme().primary.opacity(0.18))
-                    .border_l_2()
-                    .border_color(cx.theme().primary)
-            })
+            .pr_3()
+            .py_0p5()
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
+                    .size_full()
                     .items_center()
-                    .gap_1p5()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .truncate()
-                            .child(name.to_owned()),
-                    )
-                    .when_some(translated_name, |r, en| {
-                        r.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(en.to_owned()),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_1()
-                    .when_some(count, |r, c| {
-                        r.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(c.to_string()),
-                        )
+                    .justify_between()
+                    .gap_2()
+                    .px_1p5()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if focused {
+                        cx.theme().primary
+                    } else {
+                        transparent_black()
                     })
-                    .child(btn),
+                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.16)))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1p5()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(name.to_owned()),
+                            )
+                            .when_some(translated_name, |r, en| {
+                                r.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(en.to_owned()),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .when_some(count, |r, c| {
+                                r.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(c.to_string()),
+                                )
+                            })
+                            .child(btn),
+                    ),
             )
             .into_any_element()
     }
@@ -330,6 +336,7 @@ impl WorkspaceView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .capture_key_down(cx.listener(Self::on_editor_filter_key_down))
                     .child(Input::new(&self.editor_tag_input).small().cleanable(true)),
             )
             .child(

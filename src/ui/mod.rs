@@ -345,7 +345,9 @@ impl WorkspaceView {
             InputEvent::Change => self.schedule_autocomplete(&query, cx),
             InputEvent::PressEnter { .. } => {
                 self.search.autocomplete_open = false;
+                self.search.autocomplete_index = None;
                 self.open_search_query(&query, window, cx);
+                window.focus(&self.keyboard_focus, cx);
             }
             _ => {}
         }

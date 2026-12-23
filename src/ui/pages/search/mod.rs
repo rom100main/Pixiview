@@ -20,6 +20,7 @@ use crate::ui::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_l
 use crate::ui::{Generation, WorkspaceView};
 
 const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(200);
+pub const AUTOCOMPLETE_MAX_VISIBLE: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchTab {
@@ -95,6 +96,7 @@ pub struct SearchState {
 
     pub autocomplete: Arc<[PixivTag]>,
     pub autocomplete_open: bool,
+    pub autocomplete_index: Option<usize>,
     pub autocomplete_generation: Generation,
     pub autocomplete_task: Option<Task<()>>,
 
@@ -133,6 +135,7 @@ impl Default for SearchState {
             tag_info_task: None,
             autocomplete: Arc::from([]),
             autocomplete_open: false,
+            autocomplete_index: None,
             autocomplete_generation: Generation::default(),
             autocomplete_task: None,
             followed_overrides: HashMap::new(),
@@ -141,6 +144,25 @@ impl Default for SearchState {
 }
 
 impl SearchState {
+    pub fn step_autocomplete(&mut self, down: bool) -> Option<usize> {
+        let visible = self.autocomplete.len().min(AUTOCOMPLETE_MAX_VISIBLE);
+        let last = visible.checked_sub(1)?;
+        let next = match self.autocomplete_index {
+            None if down => 0,
+            None => last,
+            Some(ix) if down => {
+                if ix >= last {
+                    0
+                } else {
+                    ix.saturating_add(1)
+                }
+            }
+            Some(ix) => ix.checked_sub(1).unwrap_or(last),
+        };
+        self.autocomplete_index = Some(next);
+        Some(next)
+    }
+
     pub fn recompute_visible_illusts(&mut self) {
         let work_type = self.query.work_type;
         let rating = self.query.rating;
@@ -207,6 +229,7 @@ impl SearchState {
         self.tag_info = None;
         self.autocomplete = Arc::from([]);
         self.autocomplete_open = false;
+        self.autocomplete_index = None;
         self.followed_overrides.clear();
         sync_list_rows(
             &self.illusts_scroll,
@@ -247,8 +270,9 @@ impl WorkspaceView {
     }
 
     pub(in crate::ui) fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
-        if self.search.autocomplete_open {
+        if self.search.autocomplete_open || self.search.autocomplete_index.is_some() {
             self.search.autocomplete_open = false;
+            self.search.autocomplete_index = None;
             cx.notify();
         }
     }
@@ -258,6 +282,7 @@ impl WorkspaceView {
         if trimmed.is_empty() {
             self.search.autocomplete = Arc::from([]);
             self.search.autocomplete_open = false;
+            self.search.autocomplete_index = None;
             self.search.autocomplete_task = None;
             cx.notify();
             return;
@@ -286,6 +311,7 @@ impl WorkspaceView {
                 }
                 if let Ok(tags) = result {
                     this.search.autocomplete_open = !tags.is_empty();
+                    this.search.autocomplete_index = None;
                     this.search.autocomplete = Arc::from(tags);
                     cx.notify();
                 }
@@ -362,6 +388,7 @@ impl WorkspaceView {
             .as_ref()
             .is_some_and(|s| s.user.is_premium);
         self.search.autocomplete_open = false;
+        self.search.autocomplete_index = None;
 
         if trimmed.is_empty() {
             self.search.raw_illusts.clear();
@@ -663,5 +690,36 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{AUTOCOMPLETE_MAX_VISIBLE, SearchState};
+    use crate::pixiv::PixivTag;
+
+    #[test]
+    fn step_autocomplete_wraps_within_visible_suggestions() {
+        let mut state = SearchState::default();
+        assert_eq!(state.step_autocomplete(true), None);
+
+        let tags: Vec<PixivTag> = (0..12)
+            .map(|i| PixivTag {
+                name: format!("tag-{i}"),
+                translated_name: None,
+            })
+            .collect();
+        state.autocomplete = Arc::from(tags);
+
+        assert_eq!(state.step_autocomplete(true), Some(0));
+        assert_eq!(state.step_autocomplete(true), Some(1));
+        assert_eq!(state.step_autocomplete(false), Some(0));
+        assert_eq!(
+            state.step_autocomplete(false),
+            Some(AUTOCOMPLETE_MAX_VISIBLE - 1)
+        );
+        assert_eq!(state.step_autocomplete(true), Some(0));
     }
 }

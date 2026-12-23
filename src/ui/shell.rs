@@ -20,12 +20,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, px, rems, uniform_list,
+    Styled, Window, div, px, rems, transparent_black, uniform_list,
 };
 
 use super::components::remote_feed::FeedKind;
 use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
+use super::pages::search::AUTOCOMPLETE_MAX_VISIBLE;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
 
@@ -145,6 +146,7 @@ impl WorkspaceView {
                                 .occlude()
                                 .w_96()
                                 .max_w_full()
+                                .capture_key_down(cx.listener(Self::on_global_search_key_down))
                                 .child(Input::new(&self.global_search_input).cleanable(true)),
                         ),
                     )
@@ -170,11 +172,13 @@ impl WorkspaceView {
                 div()
                     .w_full()
                     .rounded(cx.theme().radius)
-                    .when(focused, |row| {
-                        row.border_1()
-                            .border_color(cx.theme().primary)
-                            .bg(cx.theme().primary.opacity(0.14))
+                    .border_1()
+                    .border_color(if focused {
+                        cx.theme().primary
+                    } else {
+                        transparent_black()
                     })
+                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.14)))
                     .child(
                         Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
                             .ghost()
@@ -249,11 +253,13 @@ impl WorkspaceView {
                 div()
                     .w_full()
                     .rounded(cx.theme().radius)
-                    .when(focused, |row| {
-                        row.border_1()
-                            .border_color(cx.theme().primary)
-                            .bg(cx.theme().primary.opacity(0.14))
+                    .border_1()
+                    .border_color(if focused {
+                        cx.theme().primary
+                    } else {
+                        transparent_black()
                     })
+                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.14)))
                     .child(
                         Button::new(SharedString::from(format!("nav-{label}")))
                             .ghost()
@@ -455,8 +461,15 @@ impl WorkspaceView {
                     ),
             );
 
-        for (ix, tag) in self.search.autocomplete.iter().take(8).enumerate() {
+        for (ix, tag) in self
+            .search
+            .autocomplete
+            .iter()
+            .take(AUTOCOMPLETE_MAX_VISIBLE)
+            .enumerate()
+        {
             let name = tag.name.clone();
+            let is_selected = self.search.autocomplete_index == Some(ix);
             let label = match &tag.translated_name {
                 Some(en) if !en.is_empty() && !en.eq_ignore_ascii_case(&name) => {
                     format!("#{name}  ·  {en}")
@@ -464,14 +477,28 @@ impl WorkspaceView {
                 _ => format!("#{name}"),
             };
             list_box = list_box.child(
-                Button::new(SharedString::from(format!("ac-tag-{ix}")))
-                    .ghost()
+                div()
                     .w_full()
-                    .justify_start()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_search_tag(&name, window, cx);
-                    })),
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if is_selected {
+                        cx.theme().primary
+                    } else {
+                        transparent_black()
+                    })
+                    .when(is_selected, |row| row.bg(cx.theme().primary.opacity(0.14)))
+                    .child(
+                        Button::new(SharedString::from(format!("ac-tag-{ix}")))
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .selected(is_selected)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_search_tag(&name, window, cx);
+                                window.focus(&this.keyboard_focus, cx);
+                            })),
+                    ),
             );
         }
 
@@ -500,6 +527,7 @@ impl Render for WorkspaceView {
             .id("pixiview-workspace")
             .key_context(self.workspace_key_context())
             .track_focus(&self.keyboard_focus)
+            .on_key_down(cx.listener(Self::on_workspace_key_down))
             .relative()
             .size_full()
             .bg(cx.theme().background)

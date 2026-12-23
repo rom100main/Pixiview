@@ -23,12 +23,17 @@ pub const LIGHTBOX_ZOOM_MAX_PCT: u16 = 400;
 pub const LIGHTBOX_ZOOM_DEFAULT_PCT: u16 = 100;
 pub const LIGHTBOX_ZOOM_STEP_PCT: u16 = 25;
 const LIGHTBOX_ZOOM_PADDING_PX: f32 = 96.0;
+const LIGHTBOX_PAN_STEP_PX: f32 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LightboxAction {
     Close,
     PrevPage,
     NextPage,
+    PanUp,
+    PanDown,
+    PanLeft,
+    PanRight,
     ZoomIn,
     ZoomOut,
     ResetZoom,
@@ -39,6 +44,7 @@ pub(super) fn classify_lightbox_key(
     key: &str,
     key_char: Option<&str>,
     accel: bool,
+    is_zoomed: bool,
 ) -> Option<LightboxAction> {
     if key == "escape" {
         return Some(LightboxAction::Close);
@@ -53,13 +59,39 @@ pub(super) fn classify_lightbox_key(
         if key == "0" || key_char == Some("0") {
             return Some(LightboxAction::ResetZoom);
         }
-        return None;
+        return match key {
+            "left" => Some(LightboxAction::PrevPage),
+            "right" => Some(LightboxAction::NextPage),
+            _ => None,
+        };
+    }
+    if is_zoomed {
+        return match key {
+            "up" => Some(LightboxAction::PanUp),
+            "down" => Some(LightboxAction::PanDown),
+            "left" => Some(LightboxAction::PanLeft),
+            "right" => Some(LightboxAction::PanRight),
+            _ => None,
+        };
     }
     match key {
         "left" | "up" => Some(LightboxAction::PrevPage),
         "right" | "down" => Some(LightboxAction::NextPage),
         _ => None,
     }
+}
+
+#[must_use]
+pub(super) fn compute_panned_offset(
+    current: (f32, f32),
+    max_extent: (f32, f32),
+    delta: (f32, f32),
+) -> (f32, f32) {
+    let min_x = -max_extent.0.max(0.0);
+    let min_y = -max_extent.1.max(0.0);
+    let next_x = (current.0 + delta.0).clamp(min_x, 0.0);
+    let next_y = (current.1 + delta.1).clamp(min_y, 0.0);
+    (next_x, next_y)
 }
 
 pub struct LightboxState {
@@ -165,6 +197,21 @@ impl LightboxState {
         true
     }
 
+    pub fn pan(&self, dx: f32, dy: f32) -> bool {
+        let current = self.scroll.offset();
+        let max_offset = self.scroll.max_offset();
+        let cur_x: f32 = current.x.into();
+        let cur_y: f32 = current.y.into();
+        let max_x: f32 = max_offset.x.into();
+        let max_y: f32 = max_offset.y.into();
+        let (next_x, next_y) = compute_panned_offset((cur_x, cur_y), (max_x, max_y), (dx, dy));
+        if (next_x - cur_x).abs() < 0.5 && (next_y - cur_y).abs() < 0.5 {
+            return false;
+        }
+        self.scroll.set_offset(point(px(next_x), px(next_y)));
+        true
+    }
+
     #[must_use]
     pub fn image_box_size(&self, natural_size: Option<(f32, f32)>) -> (f32, f32) {
         let fit_w = (self.viewport_width - 128.0).max(200.0);
@@ -227,6 +274,10 @@ impl WorkspaceView {
             }
             LightboxAction::PrevPage => self.detail.lightbox.step_page(-1, total),
             LightboxAction::NextPage => self.detail.lightbox.step_page(1, total),
+            LightboxAction::PanUp => self.detail.lightbox.pan(0.0, LIGHTBOX_PAN_STEP_PX),
+            LightboxAction::PanDown => self.detail.lightbox.pan(0.0, -LIGHTBOX_PAN_STEP_PX),
+            LightboxAction::PanLeft => self.detail.lightbox.pan(LIGHTBOX_PAN_STEP_PX, 0.0),
+            LightboxAction::PanRight => self.detail.lightbox.pan(-LIGHTBOX_PAN_STEP_PX, 0.0),
             LightboxAction::ZoomIn => self.detail.lightbox.zoom_in(),
             LightboxAction::ZoomOut => self.detail.lightbox.zoom_out(),
             LightboxAction::ResetZoom => self.detail.lightbox.reset_zoom(),
@@ -244,10 +295,12 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let accel = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+        let is_zoomed = self.detail.lightbox.zoom_pct > LIGHTBOX_ZOOM_DEFAULT_PCT;
         if let Some(action) = classify_lightbox_key(
             event.keystroke.key.as_str(),
             event.keystroke.key_char.as_deref(),
             accel,
+            is_zoomed,
         ) {
             cx.stop_propagation();
             self.apply_lightbox_action(action, window, cx);
@@ -320,9 +373,10 @@ impl WorkspaceView {
                     .icon(IconName::Close)
                     .tooltip("Close (Esc)")
                     .accessibility_label("Close fullscreen")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_detail_lightbox(cx);
+                        window.focus(&this.keyboard_focus, cx);
                     })),
             );
 
@@ -458,8 +512,9 @@ impl WorkspaceView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_detail_lightbox(cx);
+                                    window.focus(&this.keyboard_focus, cx);
                                 }))
                                 .child(image_el),
                         ),
@@ -474,8 +529,9 @@ impl WorkspaceView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.close_detail_lightbox(cx);
+                    window.focus(&this.keyboard_focus, cx);
                 }))
                 .child(image_el)
                 .into_any_element()
@@ -520,7 +576,7 @@ impl WorkspaceView {
 mod tests {
     use super::{
         LIGHTBOX_ZOOM_DEFAULT_PCT, LIGHTBOX_ZOOM_MAX_PCT, LIGHTBOX_ZOOM_MIN_PCT, LightboxAction,
-        LightboxState, classify_lightbox_key,
+        LightboxState, classify_lightbox_key, compute_panned_offset,
     };
 
     #[test]
@@ -573,35 +629,74 @@ mod tests {
     #[test]
     fn lightbox_key_classifier_handles_arrows_escape_and_cmd_ctrl_zoom() {
         assert_eq!(
-            classify_lightbox_key("escape", None, false),
+            classify_lightbox_key("escape", None, false, false),
             Some(LightboxAction::Close)
         );
         assert_eq!(
-            classify_lightbox_key("left", None, false),
+            classify_lightbox_key("left", None, false, false),
             Some(LightboxAction::PrevPage)
         );
         assert_eq!(
-            classify_lightbox_key("right", None, false),
+            classify_lightbox_key("right", None, false, false),
             Some(LightboxAction::NextPage)
         );
         assert_eq!(
-            classify_lightbox_key("=", Some("="), true),
+            classify_lightbox_key("up", None, false, true),
+            Some(LightboxAction::PanUp)
+        );
+        assert_eq!(
+            classify_lightbox_key("down", None, false, true),
+            Some(LightboxAction::PanDown)
+        );
+        assert_eq!(
+            classify_lightbox_key("left", None, false, true),
+            Some(LightboxAction::PanLeft)
+        );
+        assert_eq!(
+            classify_lightbox_key("right", None, false, true),
+            Some(LightboxAction::PanRight)
+        );
+        assert_eq!(
+            classify_lightbox_key("left", None, true, true),
+            Some(LightboxAction::PrevPage)
+        );
+        assert_eq!(
+            classify_lightbox_key("right", None, true, true),
+            Some(LightboxAction::NextPage)
+        );
+        assert_eq!(
+            classify_lightbox_key("=", Some("="), true, false),
             Some(LightboxAction::ZoomIn)
         );
         assert_eq!(
-            classify_lightbox_key("+", Some("+"), true),
+            classify_lightbox_key("+", Some("+"), true, false),
             Some(LightboxAction::ZoomIn)
         );
         assert_eq!(
-            classify_lightbox_key("-", Some("-"), true),
+            classify_lightbox_key("-", Some("-"), true, false),
             Some(LightboxAction::ZoomOut)
         );
         assert_eq!(
-            classify_lightbox_key("0", Some("0"), true),
+            classify_lightbox_key("0", Some("0"), true, false),
             Some(LightboxAction::ResetZoom)
         );
-        assert_eq!(classify_lightbox_key("=", Some("="), false), None);
-        assert_eq!(classify_lightbox_key("left", None, true), None);
+        assert_eq!(classify_lightbox_key("=", Some("="), false, false), None);
+    }
+
+    #[test]
+    fn lightbox_panning_clamps_within_scroll_bounds() {
+        assert_eq!(
+            compute_panned_offset((0.0, 0.0), (400.0, 300.0), (-120.0, -120.0)),
+            (-120.0, -120.0)
+        );
+        assert_eq!(
+            compute_panned_offset((-350.0, -250.0), (400.0, 300.0), (-120.0, -120.0)),
+            (-400.0, -300.0)
+        );
+        assert_eq!(
+            compute_panned_offset((-50.0, -40.0), (400.0, 300.0), (120.0, 120.0)),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
