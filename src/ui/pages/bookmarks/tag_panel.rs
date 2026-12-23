@@ -202,7 +202,7 @@ impl WorkspaceView {
                         "tag-list",
                         tag_count,
                         cx.processor(|this, range: Range<usize>, _, cx| {
-                            let Some(index) = this.browse.index.as_ref() else {
+                            let Some(index) = this.services.read(cx).index.clone() else {
                                 return Vec::new();
                             };
                             range

@@ -464,7 +464,13 @@ impl WorkspaceView {
                     focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
                     ..CardOptions::ARTIST_WORK
                 };
-                row = row.child(render_illust_card(&data, tile_px, opts, cx));
+                row = row.child(render_illust_card(
+                    &data,
+                    tile_px,
+                    opts,
+                    Self::CARD_ACTIONS,
+                    cx,
+                ));
             }
         }
         for _ in 0..GRID_COLUMNS.saturating_sub(rendered_count) {
@@ -503,7 +509,7 @@ impl WorkspaceView {
         let Some(preview) = self.artist.similar.items.get(sim_idx) else {
             return div().into_any_element();
         };
-        let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
+        let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed, cx);
         let focused = self.keyboard.is_focused(KeyboardRegion::Content, sim_idx);
         let is_last = sim_idx.saturating_add(1) == total;
         v_flex()
@@ -514,6 +520,7 @@ impl WorkspaceView {
                 focused,
                 self.artist.similar.last_tile_px,
                 "artist-sim",
+                Self::ARTIST_ROW_ACTIONS,
                 cx,
             ))
             .when(is_last && self.artist.similar.is_loading_more(), |col| {

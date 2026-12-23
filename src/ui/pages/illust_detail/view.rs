@@ -187,9 +187,9 @@ impl WorkspaceView {
     fn render_detail_action_bar(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let illust_id = illust.id;
         let has_cookie = self
-            .auth
-            .session
-            .as_ref()
+            .services
+            .read(cx)
+            .session()
             .is_some_and(|s| s.php_session_id.is_some());
         let is_liked = self.detail.liked_ids.contains(&illust_id);
         let like_busy = self.detail.like_status == LikeStatus::Sending;
@@ -263,6 +263,7 @@ impl WorkspaceView {
                 SharedString::from(format!("detail-tag-{ix}")),
                 &tag.name,
                 tag.translated_name.as_deref(),
+                Self::open_search_tag,
                 cx,
             ));
         }
@@ -324,7 +325,7 @@ impl WorkspaceView {
     fn render_detail_artist_row(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let user = &illust.user;
         let artist_id = user.id;
-        let is_followed = self.is_artist_followed(artist_id, user.is_followed);
+        let is_followed = self.is_artist_followed(artist_id, user.is_followed, cx);
         let follow_name = user.name.clone();
         let follow_account = user.account.clone();
         let follow_avatar = user.profile_image_urls.medium.clone();
@@ -611,7 +612,13 @@ impl WorkspaceView {
                     focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
                     ..CardOptions::RELATED
                 };
-                row = row.child(render_illust_card(&data, RELATED_TILE_PX, opts, cx));
+                row = row.child(render_illust_card(
+                    &data,
+                    RELATED_TILE_PX,
+                    opts,
+                    Self::CARD_ACTIONS,
+                    cx,
+                ));
             }
         }
         if rendered < 2 {

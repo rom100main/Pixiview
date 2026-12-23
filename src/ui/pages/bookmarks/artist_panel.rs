@@ -26,8 +26,9 @@ use crate::ui::WorkspaceView;
 const MAX_ARTIST_CHIP_CHARS: usize = 24;
 
 impl WorkspaceView {
-    fn artist_chip_label(&self, user_id: i64) -> String {
-        self.browse
+    fn artist_chip_label(&self, user_id: i64, cx: &Context<Self>) -> String {
+        self.services
+            .read(cx)
             .index
             .as_ref()
             .and_then(|idx| idx.artist_by_user_id(user_id))
@@ -49,7 +50,7 @@ impl WorkspaceView {
             .gap_1p5()
             .overflow_x_scroll();
         for &user_id in include {
-            let full_name = self.artist_chip_label(user_id);
+            let full_name = self.artist_chip_label(user_id, cx);
             let short = truncate_chip_label(&full_name, MAX_ARTIST_CHIP_CHARS);
             bar = bar.child(
                 div().flex_shrink_0().child(
@@ -66,7 +67,7 @@ impl WorkspaceView {
             );
         }
         for &user_id in exclude {
-            let full_name = self.artist_chip_label(user_id);
+            let full_name = self.artist_chip_label(user_id, cx);
             let short = truncate_chip_label(&full_name, MAX_ARTIST_CHIP_CHARS);
             bar = bar.child(
                 div().flex_shrink_0().child(
@@ -212,7 +213,7 @@ impl WorkspaceView {
                         "artist-list",
                         artist_count,
                         cx.processor(|this, range: Range<usize>, _, cx| {
-                            let Some(index) = this.browse.index.as_ref() else {
+                            let Some(index) = this.services.read(cx).index.clone() else {
                                 return Vec::new();
                             };
                             range

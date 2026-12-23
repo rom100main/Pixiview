@@ -269,7 +269,13 @@ impl WorkspaceView {
                     id_prefix,
                     ..CardOptions::BROWSE
                 };
-                row = row.child(render_illust_card(&data, tile_px, opts, cx));
+                row = row.child(render_illust_card(
+                    &data,
+                    tile_px,
+                    opts,
+                    Self::CARD_ACTIONS,
+                    cx,
+                ));
             }
         }
 

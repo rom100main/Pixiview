@@ -1,4 +1,4 @@
-//! Background sync orchestration, retry countdown formatting, and DB queries for [`WorkspaceView`].
+//! Background sync orchestration, retry countdown formatting, and DB index reload for [`AppServices`].
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -6,7 +6,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::{Context, Task};
 
-use super::WorkspaceView;
+use super::events::AppEvent;
+use super::services::AppServices;
 use crate::auth::{StoredSession, save_session};
 use crate::pixiv::run_on_tokio;
 use crate::sync::{SyncConfig, SyncProgress, run_bookmark_sync};
@@ -79,7 +80,7 @@ impl SyncState {
     }
 }
 
-impl WorkspaceView {
+impl AppServices {
     /// Starts a background Pixiv bookmark sync unless one is already running.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         if self.sync.syncing {
@@ -96,6 +97,7 @@ impl WorkspaceView {
         self.sync.retry = None;
         self.sync.countdown_task = None;
         self.sync.status = None;
+        cx.emit(AppEvent::SyncUpdated);
         cx.notify();
 
         let (progress_tx, mut progress_rx) = mpsc::unbounded();
@@ -124,6 +126,7 @@ impl WorkspaceView {
                 this.sync.retry = None;
                 this.sync.countdown_task = None;
                 this.sync.task = None;
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
             });
         }));
@@ -135,6 +138,7 @@ impl WorkspaceView {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
+                        cx.emit(AppEvent::SyncUpdated);
                         cx.notify();
                         this.sync.retry.is_some()
                             && retry_at.checked_duration_since(Instant::now()).is_some()
@@ -153,6 +157,7 @@ impl WorkspaceView {
                 self.sync.phase = Some(phase);
                 self.sync.retry = None;
                 self.sync.countdown_task = None;
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
                 true
             }
@@ -169,6 +174,7 @@ impl WorkspaceView {
                     retry_at,
                 });
                 self.start_retry_countdown(retry_at, cx);
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
                 true
             }
@@ -184,6 +190,7 @@ impl WorkspaceView {
                 if dirty {
                     self.schedule_index_reload(cx);
                 }
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
                 true
             }
@@ -199,6 +206,7 @@ impl WorkspaceView {
                 };
                 let _ = save_session(&stored);
                 self.auth.session = Some(session);
+                cx.emit(AppEvent::SessionUpdated);
                 true
             }
             SyncProgress::ReauthRequired(reason) => {
@@ -218,9 +226,10 @@ impl WorkspaceView {
                 } else {
                     format!("Last sync: up to date ({fetched} checked)")
                 });
-                if new_count > 0 || self.browse.index.is_none() {
+                if new_count > 0 || self.index.is_none() {
                     self.schedule_index_reload(cx);
                 }
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
                 false
             }
@@ -231,6 +240,7 @@ impl WorkspaceView {
                 self.sync.countdown_task = None;
                 self.sync.last_status = Some(format!("Last sync failed: {message}"));
                 self.sync.status = Some(message);
+                cx.emit(AppEvent::SyncUpdated);
                 cx.notify();
                 false
             }
@@ -240,10 +250,10 @@ impl WorkspaceView {
     /// Loads a fresh in-memory [`crate::db::BookmarkIndex`] snapshot and ranked followed artists
     /// from Turso off the UI thread.
     pub fn schedule_index_reload(&mut self, cx: &Context<Self>) {
-        let generation = self.browse.index_generation.bump();
+        let generation = self.index_generation.bump();
         let store = self.store.clone();
 
-        self.browse.index_task = Some(cx.spawn(async move |this, cx| {
+        self.index_task = Some(cx.spawn(async move |this, cx| {
             let result = run_on_tokio(async move {
                 let index = store
                     .load_index()
@@ -266,23 +276,22 @@ impl WorkspaceView {
             .and_then(|inner| inner);
 
             let _ = this.update(cx, |this, cx| {
-                if this.browse.index_generation != generation {
+                if this.index_generation != generation {
                     return;
                 }
                 match result {
                     Ok((index, followed, user_tags)) => {
-                        this.browse.index = Some(index);
-                        this.browse.followed_artists = followed;
-                        this.editor.user_tags = user_tags;
-                        this.editor.rebuild_rows();
-                        this.browse.status = None;
-                        this.apply_grid_filter(false, cx);
+                        this.index = Some(index);
+                        this.followed_artists = followed;
+                        this.user_tags = user_tags;
+                        this.index_status = None;
                     }
                     Err(error) => {
-                        this.browse.status = Some(error);
-                        cx.notify();
+                        this.index_status = Some(error);
                     }
                 }
+                cx.emit(AppEvent::IndexReloaded);
+                cx.notify();
             });
         }));
     }

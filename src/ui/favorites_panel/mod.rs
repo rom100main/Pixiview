@@ -202,7 +202,7 @@ impl WorkspaceView {
         add_if_unbookmarked: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
 
@@ -213,8 +213,8 @@ impl WorkspaceView {
         self.editor.rows = Arc::from([]);
         self.editor.save_req.error = None;
         let generation = self.editor.load_req.begin();
-        let client = self.client.clone();
-        let store = self.store.clone();
+        let client = self.client(cx);
+        let store = self.store(cx);
         cx.notify();
 
         self.editor.load_req.task = Some(cx.spawn(async move |this, cx| {
@@ -260,7 +260,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.editor.load_req.is_current(generation) {
                     return;
@@ -268,7 +268,7 @@ impl WorkspaceView {
                 match result {
                     Ok((mut illust, detail)) => {
                         illust.is_bookmarked = detail.is_bookmarked;
-                        this.set_remote_bookmarked_flag(illust.id, detail.is_bookmarked);
+                        this.notify_bookmark_mutated(illust.id, detail.is_bookmarked, cx);
                         this.editor.is_bookmarked = detail.is_bookmarked;
                         this.editor.restrict = detail.restrict;
                         this.editor.selected_tags = detail
@@ -287,13 +287,13 @@ impl WorkspaceView {
                     Err(error) if error.requires_reauth() => {
                         this.editor.load_req.finish_ok();
                         if add_if_unbookmarked {
-                            this.set_remote_bookmarked_flag(illust_id, false);
+                            this.notify_bookmark_mutated(illust_id, false, cx);
                         }
                         this.request_reconnect(error.to_string(), cx);
                     }
                     Err(error) => {
                         if add_if_unbookmarked {
-                            this.set_remote_bookmarked_flag(illust_id, false);
+                            this.notify_bookmark_mutated(illust_id, false, cx);
                         }
                         this.editor.load_req.finish_err(error.to_string());
                     }
@@ -371,7 +371,7 @@ impl WorkspaceView {
         let Some(illust) = self.editor.illust.clone() else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let illust_id = illust.id;
@@ -379,10 +379,10 @@ impl WorkspaceView {
         self.editor.selected_tags.clear();
         self.editor.rebuild_rows();
         self.editor.load_req.error = None;
-        self.set_remote_bookmarked_flag(illust_id, false);
+        self.notify_bookmark_mutated(illust_id, false, cx);
         let generation = self.editor.save_req.begin();
-        let client = self.client.clone();
-        let store = self.store.clone();
+        let client = self.client(cx);
+        let store = self.store(cx);
         cx.notify();
 
         self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
@@ -401,7 +401,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.editor.save_req.is_current(generation) {
                     return;
@@ -426,17 +426,17 @@ impl WorkspaceView {
         let Some(illust) = self.editor.illust.clone() else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let illust_id = illust.id;
         let restrict = self.editor.restrict;
         let tags = self.editor.selected_tags.clone();
         self.editor.load_req.error = None;
-        self.set_remote_bookmarked_flag(illust_id, true);
+        self.notify_bookmark_mutated(illust_id, true, cx);
         let generation = self.editor.save_req.begin();
-        let client = self.client.clone();
-        let store = self.store.clone();
+        let client = self.client(cx);
+        let store = self.store(cx);
         cx.notify();
 
         self.editor.save_req.task = Some(cx.spawn(async move |this, cx| {
@@ -481,7 +481,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.editor.save_req.is_current(generation) {
                     return;

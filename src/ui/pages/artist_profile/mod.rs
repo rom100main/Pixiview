@@ -117,14 +117,14 @@ impl WorkspaceView {
         {
             return;
         }
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
 
         self.artist.clear();
         self.artist.artist_id = Some(artist_id);
         let generation = self.artist.detail_req.begin();
-        let client = self.client.clone();
+        let client = self.client(cx);
         let session_follow = session.clone();
         let php_session_id = session.php_session_id.clone();
         cx.notify();
@@ -138,7 +138,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.artist.detail_req.is_current(generation) {
                     return;
@@ -165,7 +165,7 @@ impl WorkspaceView {
             });
         }));
 
-        let client_follow = self.client.clone();
+        let client_follow = self.client(cx);
         self.artist.follow_task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) =
                 fetch_with_session_refresh(&client_follow, session_follow, |token| {
@@ -176,22 +176,22 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.artist.detail_req.is_current(generation) {
                     return;
                 }
                 if let Ok(state) = result {
                     this.artist.follow_state = state;
-                    this.search
-                        .followed_overrides
-                        .insert(artist_id, state.is_followed());
+                    this.services.update(cx, |services, cx| {
+                        services.set_artist_followed_override(artist_id, state.is_followed(), cx);
+                    });
                     cx.notify();
                 }
             });
         }));
 
-        let client_socials = self.client.clone();
+        let client_socials = self.client(cx);
         self.artist.web_socials_task = Some(cx.spawn(async move |this, cx| {
             let result = client_socials
                 .user_web_social_links(php_session_id.as_ref(), artist_id)
@@ -245,9 +245,10 @@ impl WorkspaceView {
         let Some(artist_id) = self.artist.artist_id else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
+        let client = self.client(cx);
         let Some(feed) = self.artist.works_feed_mut(tab) else {
             return;
         };
@@ -261,7 +262,6 @@ impl WorkspaceView {
             (feed.reset_for_reload(), None)
         };
 
-        let client = self.client.clone();
         cx.notify();
 
         feed.request.task = Some(cx.spawn(async move |this, cx| {
@@ -308,7 +308,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 let Some(feed) = this.artist.works_feed_mut(tab) else {
                     return;
@@ -335,9 +335,10 @@ impl WorkspaceView {
         let Some(artist_id) = self.artist.artist_id else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
+        let client = self.client(cx);
 
         let (generation, next_url) = if load_more {
             let Some((generation, cursor)) = self.artist.similar.begin_load_more() else {
@@ -348,7 +349,6 @@ impl WorkspaceView {
             (self.artist.similar.reset_for_reload(), None)
         };
 
-        let client = self.client.clone();
         cx.notify();
 
         self.artist.similar.request.task = Some(cx.spawn(async move |this, cx| {
@@ -365,7 +365,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.artist.similar.request.is_current(generation) {
                     return;

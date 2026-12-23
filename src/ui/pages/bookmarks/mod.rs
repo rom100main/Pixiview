@@ -39,10 +39,9 @@ pub(super) fn truncate_chip_label(text: &str, max_chars: usize) -> String {
 
 impl WorkspaceView {
     fn render_sync_status_line(&self, cx: &Context<Self>) -> AnyElement {
-        let status_summary = self
-            .sync
-            .toolbar_summary(self.browse.total_count, Instant::now());
-        let status_color = if self.sync.retry.is_some() {
+        let sync = &self.services.read(cx).sync;
+        let status_summary = sync.toolbar_summary(self.browse.total_count, Instant::now());
+        let status_color = if sync.retry.is_some() {
             cx.theme().warning
         } else {
             cx.theme().muted_foreground
@@ -71,7 +70,7 @@ impl WorkspaceView {
             .pb(px(GRID_GAP_PX));
 
         if let (Some(index), Some(slice)) = (
-            self.browse.index.as_ref(),
+            self.services.read(cx).index.as_ref(),
             self.browse.illust_indices.get(range),
         ) {
             for (offset, &illust_idx) in slice.iter().enumerate() {
@@ -82,7 +81,13 @@ impl WorkspaceView {
                         focused: self.keyboard.is_focused(KeyboardRegion::Content, item_ix),
                         ..CardOptions::BOOKMARKS
                     };
-                    row = row.child(render_illust_card(&data, tile_px, opts, cx));
+                    row = row.child(render_illust_card(
+                        &data,
+                        tile_px,
+                        opts,
+                        Self::CARD_ACTIONS,
+                        cx,
+                    ));
                 }
             }
         }
@@ -99,16 +104,17 @@ impl WorkspaceView {
         if !self.browse.illust_indices.is_empty() {
             return None;
         }
-        if self.sync.syncing {
-            let status_line = self
-                .sync
+        let sync = &self.services.read(cx).sync;
+        if sync.syncing {
+            let status_line = sync
                 .live_status(Instant::now())
                 .unwrap_or_else(|| "Syncing your Pixiv bookmarks…".to_owned());
-            let detail_line = if self.sync.fetched_count > 0 {
-                format!("{status_line} ({} fetched)", self.sync.fetched_count)
+            let detail_line = if sync.fetched_count > 0 {
+                format!("{status_line} ({} fetched)", sync.fetched_count)
             } else {
                 status_line
             };
+            let retry_active = sync.retry.is_some();
             return Some(
                 v_flex()
                     .w_full()
@@ -120,7 +126,7 @@ impl WorkspaceView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(if self.sync.retry.is_some() {
+                            .text_color(if retry_active {
                                 cx.theme().warning
                             } else {
                                 cx.theme().muted_foreground
@@ -160,13 +166,16 @@ impl WorkspaceView {
     }
 
     fn render_controls_header(&self, cx: &Context<Self>) -> AnyElement {
-        let banner_error = self
-            .auth
-            .status
-            .as_ref()
-            .or(self.sync.status.as_ref())
-            .or(self.browse.status.as_ref())
-            .cloned();
+        let banner_error = {
+            let services = self.services.read(cx);
+            services
+                .auth
+                .status
+                .as_ref()
+                .or(services.sync.status.as_ref())
+                .or(services.index_status.as_ref())
+                .cloned()
+        };
 
         v_flex()
             .w_full()

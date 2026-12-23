@@ -1,8 +1,10 @@
-//! Pixiv authentication lifecycle, session restore, reconnect, and sign-out for [`WorkspaceView`].
+//! Pixiv authentication lifecycle, session restore, reconnect, and sign-out for [`AppServices`].
 use futures::StreamExt as _;
 use gpui_kit::{Context, Task, Window};
 
-use super::{Generation, WorkspaceView};
+use super::Generation;
+use super::events::AppEvent;
+use super::services::AppServices;
 use crate::auth::{LoginView, StoredSession, clear_session, load_session, save_session};
 use crate::pixiv::{ApiError, AuthSession, PhpSessionId, RefreshToken};
 
@@ -17,7 +19,7 @@ pub struct AuthState {
     pub generation: Generation,
 }
 
-impl WorkspaceView {
+impl AppServices {
     /// Attempts to restore a saved Pixiv session from disk.
     ///
     /// Returns
@@ -28,6 +30,7 @@ impl WorkspaceView {
             Ok(saved) => saved,
             Err(error) => {
                 self.auth.status = Some(error.to_string());
+                cx.emit(AppEvent::SessionUpdated);
                 cx.notify();
                 return false;
             }
@@ -41,6 +44,7 @@ impl WorkspaceView {
                 "Sign in again to capture your Pixiv web session for user bookmark tags."
                     .to_owned(),
             );
+            cx.emit(AppEvent::SessionUpdated);
             return false;
         }
         self.schedule_index_reload(cx);
@@ -57,6 +61,7 @@ impl WorkspaceView {
             Err(error) => {
                 self.auth.login = None;
                 self.auth.status = Some(error.to_string());
+                cx.emit(AppEvent::SessionUpdated);
                 cx.notify();
                 return;
             }
@@ -71,6 +76,7 @@ impl WorkspaceView {
                 });
             }
         }));
+        cx.emit(AppEvent::SessionUpdated);
         cx.notify();
     }
 
@@ -89,6 +95,7 @@ impl WorkspaceView {
         self.auth.status = None;
         let generation = self.auth.generation.bump();
         let client = self.client.clone();
+        cx.emit(AppEvent::SessionUpdated);
         cx.notify();
 
         self.auth.auth_task = Some(cx.spawn(async move |this, cx| {
@@ -105,6 +112,7 @@ impl WorkspaceView {
                     }
                     Err(error) => {
                         this.auth.status = Some(error.to_string());
+                        cx.emit(AppEvent::SessionUpdated);
                     }
                 }
                 cx.notify();
@@ -124,6 +132,7 @@ impl WorkspaceView {
         let generation = self.auth.generation.bump();
         let client = self.client.clone();
         let window_handle = window.window_handle();
+        cx.emit(AppEvent::SessionUpdated);
         cx.notify();
 
         self.auth.auth_task = Some(cx.spawn(async move |this, cx| {
@@ -160,6 +169,7 @@ impl WorkspaceView {
             }
             Err(error) => {
                 self.auth.status = Some(error.to_string());
+                cx.emit(AppEvent::SessionUpdated);
             }
         }
         cx.notify();
@@ -178,11 +188,12 @@ impl WorkspaceView {
         }
         self.auth.session = Some(session);
         self.schedule_index_reload(cx);
-        self.on_page_entered(cx);
         self.start_sync(cx);
+        cx.emit(AppEvent::SessionAuthenticated);
+        cx.notify();
     }
 
-    pub(super) fn request_reconnect(&mut self, reason: String, cx: &Context<Self>) {
+    pub fn request_reconnect(&mut self, reason: String, cx: &mut Context<Self>) {
         self.sync.task = None;
         self.sync.countdown_task = None;
         self.sync.syncing = false;
@@ -192,6 +203,7 @@ impl WorkspaceView {
         self.auth.restoring = false;
         self.auth.generation.advance();
         let _ = clear_session();
+        cx.emit(AppEvent::SessionUpdated);
 
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
@@ -199,6 +211,7 @@ impl WorkspaceView {
                 let _ = this.update(cx, |this, cx| {
                     this.start_login(window, cx);
                     this.auth.status = Some(reason);
+                    cx.emit(AppEvent::SessionUpdated);
                     cx.notify();
                 });
             });
@@ -219,16 +232,10 @@ impl WorkspaceView {
         self.sync.retry = None;
         self.sync.last_status = None;
         self.sync.status = None;
-        self.browse.index_task = None;
-        self.browse.search_debounce_task = None;
-        self.browse.index_generation.advance();
-        self.browse.followed_artists = std::sync::Arc::from([]);
-        self.feeds.clear_all();
-        self.search.clear();
-        self.detail.clear();
-        self.artist.clear();
-        self.editor.clear();
-        self.nav.history.clear();
+        self.index_task = None;
+        self.index_generation.advance();
+        self.followed_artists = std::sync::Arc::from([]);
+        self.followed_overrides.clear();
 
         if let Some(login) = &mut self.auth.login {
             login.set_visible(false, cx);
@@ -239,6 +246,7 @@ impl WorkspaceView {
         self.auth.status = None;
         self.auth.generation.advance();
         let _ = clear_session();
+        cx.emit(AppEvent::SessionSignedOut);
         self.start_login(window, cx);
     }
 }

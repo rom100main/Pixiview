@@ -12,9 +12,9 @@ use crate::ui::WorkspaceView;
 
 impl WorkspaceView {
     pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
-        let sync_button = if self.sync.syncing {
-            let tooltip = self
-                .sync
+        let sync = &self.services.read(cx).sync;
+        let sync_button = if sync.syncing {
+            let tooltip = sync
                 .live_status(Instant::now())
                 .unwrap_or_else(|| "Syncing bookmarks…".to_owned());
             Button::new("sync-bookmarks")
@@ -28,8 +28,7 @@ impl WorkspaceView {
                         .color(cx.theme().primary),
                 )
         } else {
-            let tooltip = self
-                .sync
+            let tooltip = sync
                 .last_status
                 .clone()
                 .unwrap_or_else(|| "Sync bookmarks".to_owned());

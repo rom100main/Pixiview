@@ -4,7 +4,6 @@ use std::future::Future;
 
 use gpui_kit::{Context, Window};
 
-use crate::auth::{StoredSession, save_session};
 use crate::pixiv::{
     AccessToken, ApiError, AuthSession, FollowRestrict, PixivClient, PixivIllust, RankingMode,
 };
@@ -102,16 +101,6 @@ where
 }
 
 impl WorkspaceView {
-    pub(in crate::ui) fn persist_refreshed_session(&mut self, fresh: AuthSession) {
-        let stored = StoredSession {
-            refresh_token: fresh.refresh_token.clone(),
-            php_session_id: fresh.php_session_id.clone(),
-            user: fresh.user.clone(),
-        };
-        let _ = save_session(&stored);
-        self.auth.session = Some(fresh);
-    }
-
     pub(in crate::ui) fn sync_remote_lists(&mut self, window: &Window) {
         let width = Self::central_available_width(window);
         self.feeds.home.sync_illust_grid(width);
@@ -133,12 +122,13 @@ impl WorkspaceView {
         load_more: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
 
         let ranking_mode = self.feeds.ranking_mode;
         let feed_restrict = self.feeds.feed_restrict;
+        let client = self.client(cx);
         let state = self.feeds.get_mut(kind);
 
         let (generation, next_url) = if load_more {
@@ -150,7 +140,6 @@ impl WorkspaceView {
             (state.reset_for_reload(), None)
         };
 
-        let client = self.client.clone();
         cx.notify();
 
         state.request.task = Some(cx.spawn(async move |this, cx| {
@@ -181,7 +170,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 let state = this.feeds.get_mut(kind);
                 if !state.request.is_current(generation) {

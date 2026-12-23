@@ -9,13 +9,27 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
 };
 
 use crate::db::IllustCard;
 use crate::pixiv::PixivIllust;
-use crate::ui::WorkspaceView;
-use crate::ui::navigation::Page;
+
+/// View-agnostic click handlers for [`render_illust_card`].
+pub struct CardActions<V: 'static> {
+    pub open_illust: fn(&mut V, i64, &mut Window, &mut Context<V>),
+    pub open_artist: fn(&mut V, i64, &mut Window, &mut Context<V>),
+    pub favorite: fn(&mut V, i64, &mut Window, &mut Context<V>),
+    pub edit: fn(&mut V, i64, &mut Window, &mut Context<V>),
+}
+
+impl<V: 'static> Clone for CardActions<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V: 'static> Copy for CardActions<V> {}
 
 /// Normalized display fields for rendering an illustration card from either
 /// local [`IllustCard`] records or remote [`PixivIllust`] payloads.
@@ -122,10 +136,11 @@ impl CardOptions {
     };
 }
 
-fn render_overlay_action(
+fn render_overlay_action<V: 'static>(
     data: &CardData,
     options: CardOptions,
-    cx: &Context<WorkspaceView>,
+    actions: CardActions<V>,
+    cx: &Context<V>,
 ) -> Button {
     let illust_id = data.id;
     if options.edit_mode {
@@ -140,9 +155,9 @@ fn render_overlay_action(
         .icon(IconName::Pencil)
         .tooltip("Edit bookmark tags")
         .accessibility_label("Edit bookmark tags")
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.open_bookmark_editor_by_id(illust_id, cx);
+            (actions.edit)(this, illust_id, window, cx);
         }));
     }
 
@@ -164,9 +179,9 @@ fn render_overlay_action(
     } else {
         "Add to favorites"
     })
-    .on_click(cx.listener(move |this, _, _, cx| {
+    .on_click(cx.listener(move |this, _, window, cx| {
         cx.stop_propagation();
-        this.on_card_favorite_clicked(illust_id, cx);
+        (actions.favorite)(this, illust_id, window, cx);
     }));
     if bookmarked {
         btn.primary()
@@ -175,7 +190,7 @@ fn render_overlay_action(
     }
 }
 
-fn render_image_badges(data: &CardData, cx: &Context<WorkspaceView>) -> AnyElement {
+fn render_image_badges<V: 'static>(data: &CardData, cx: &Context<V>) -> AnyElement {
     h_flex()
         .absolute()
         .top_1p5()
@@ -226,16 +241,17 @@ fn render_image_badges(data: &CardData, cx: &Context<WorkspaceView>) -> AnyEleme
         .into_any_element()
 }
 
-fn render_image_box(
+fn render_image_box<V: 'static>(
     data: &CardData,
     tile_px: f32,
     options: CardOptions,
-    cx: &Context<WorkspaceView>,
+    actions: CardActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let illust_id = data.id;
     let radius = cx.theme().radius;
     let image_url = SharedString::from(data.square_medium_url.clone());
-    let overlay_btn = render_overlay_action(data, options, cx);
+    let overlay_btn = render_overlay_action(data, options, actions, cx);
 
     div()
         .id(SharedString::from(format!(
@@ -249,8 +265,8 @@ fn render_image_box(
         .overflow_hidden()
         .bg(cx.theme().muted)
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_illust_from_active_list(illust_id, cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            (actions.open_illust)(this, illust_id, window, cx);
         }))
         .child(
             h_flex()
@@ -302,13 +318,14 @@ fn render_image_box(
         .into_any_element()
 }
 
-fn render_artist_footer(
+fn render_artist_footer<V: 'static>(
     illust_id: i64,
     artist_id: i64,
     artist_name: &str,
     avatar_url: Option<&str>,
     id_prefix: &'static str,
-    cx: &Context<WorkspaceView>,
+    actions: CardActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let name_owned = artist_name.to_owned();
     h_flex()
@@ -320,8 +337,8 @@ fn render_artist_footer(
         .items_center()
         .gap_1p5()
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.navigate_to(Page::Artist(artist_id), cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            (actions.open_artist)(this, artist_id, window, cx);
         }))
         .child(
             Avatar::new()
@@ -351,18 +368,19 @@ fn render_artist_footer(
 /// - square rounded thumbnail
 /// - overlay heart (or edit button in Bookmarks) inside the bottom-right of the image
 /// - optional title and optional artist avatar + name below.
-pub fn render_illust_card(
+pub fn render_illust_card<V: 'static>(
     data: &CardData,
     tile_px: f32,
     options: CardOptions,
-    cx: &Context<WorkspaceView>,
+    actions: CardActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let illust_id = data.id;
     let mut card = v_flex()
         .flex_1()
         .min_w_0()
         .gap_1()
-        .child(render_image_box(data, tile_px, options, cx));
+        .child(render_image_box(data, tile_px, options, actions, cx));
 
     if options.show_title {
         card = card.child(
@@ -378,8 +396,8 @@ pub fn render_illust_card(
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_illust_from_active_list(illust_id, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    (actions.open_illust)(this, illust_id, window, cx);
                 }))
                 .child(data.title.clone()),
         );
@@ -394,6 +412,7 @@ pub fn render_illust_card(
             artist_name,
             data.artist_avatar_url.as_deref(),
             options.id_prefix,
+            actions,
             cx,
         ));
     }

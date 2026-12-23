@@ -165,6 +165,7 @@ impl WorkspaceView {
                 SharedString::from(format!("related-tag-{ix}")),
                 &name,
                 translated.as_deref(),
+                Self::open_search_tag,
                 cx,
             ));
         }
@@ -488,7 +489,13 @@ impl WorkspaceView {
                     id_prefix: "search",
                     ..CardOptions::BROWSE
                 };
-                row = row.child(render_illust_card(&data, tile_px, opts, cx));
+                row = row.child(render_illust_card(
+                    &data,
+                    tile_px,
+                    opts,
+                    Self::CARD_ACTIONS,
+                    cx,
+                ));
             }
         }
         for _ in 0..GRID_COLUMNS.saturating_sub(rendered_count) {
@@ -588,7 +595,7 @@ impl WorkspaceView {
         let Some(preview) = self.search.users.items.get(user_idx) else {
             return div().into_any_element();
         };
-        let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed);
+        let followed = self.is_artist_followed(preview.user.id, preview.user.is_followed, cx);
         let focused = self.keyboard.is_focused(KeyboardRegion::Content, user_idx);
         let is_last = user_idx.saturating_add(1) == total;
         v_flex()
@@ -599,6 +606,7 @@ impl WorkspaceView {
                 focused,
                 self.search.users.last_tile_px,
                 "search-u",
+                Self::ARTIST_ROW_ACTIONS,
                 cx,
             ))
             .when(is_last && self.search.users.is_loading_more(), |col| {

@@ -2,17 +2,16 @@
 mod controls;
 mod view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{Context, Window};
 
 pub use self::controls::SearchControls;
-use crate::db::UpsertFollowedArtist;
 use crate::pixiv::{
     BookmarkPage, BookmarkRestrict, PixivIllust, PixivTag, SearchIllustQuery, TrendingTag,
-    UserPreview, WebTagSearchInfo, illust_matches_search_filters, run_on_tokio,
+    UserPreview, WebTagSearchInfo, illust_matches_search_filters,
 };
 use crate::ui::WorkspaceView;
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
@@ -83,7 +82,6 @@ pub struct SearchState {
     pub tag_info: Option<WebTagSearchInfo>,
     pub tag_info_req: AsyncSlot,
     pub autocomplete: AutocompleteState,
-    pub followed_overrides: HashMap<i64, bool>,
 }
 
 impl Default for SearchState {
@@ -100,7 +98,6 @@ impl Default for SearchState {
             tag_info: None,
             tag_info_req: AsyncSlot::default(),
             autocomplete: AutocompleteState::default(),
-            followed_overrides: HashMap::new(),
         }
     }
 }
@@ -133,7 +130,6 @@ impl SearchState {
         self.tag_info = None;
         self.tag_info_req.clear();
         self.autocomplete.clear();
-        self.followed_overrides.clear();
     }
 }
 
@@ -146,16 +142,10 @@ impl WorkspaceView {
     /// Returns the effective followed state for `user_id` considering local optimistic overrides
     /// and the synced `followed_artists` list.
     #[must_use]
-    pub fn is_artist_followed(&self, user_id: i64, api_hint: bool) -> bool {
-        if let Some(&overridden) = self.search.followed_overrides.get(&user_id) {
-            return overridden;
-        }
-        api_hint
-            || self
-                .browse
-                .followed_artists
-                .iter()
-                .any(|artist| artist.user_id == user_id)
+    pub fn is_artist_followed(&self, user_id: i64, api_hint: bool, cx: &Context<Self>) -> bool {
+        self.services
+            .read(cx)
+            .is_artist_followed(user_id, api_hint)
     }
 
     /// Opens the Search page (`Illustrations` tab) for `term` from any clickable tag chip.
@@ -177,11 +167,11 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let generation = self.search.autocomplete.request.begin();
-        let client = self.client.clone();
+        let client = self.client(cx);
 
         self.search.autocomplete.request.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOCOMPLETE_DEBOUNCE).await;
@@ -194,7 +184,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.search.autocomplete.request.is_current(generation) {
                     return;
@@ -214,11 +204,11 @@ impl WorkspaceView {
         if self.search.trending_loaded || self.search.trending_req.is_loading() {
             return;
         }
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let generation = self.search.trending_req.begin();
-        let client = self.client.clone();
+        let client = self.client(cx);
         cx.notify();
 
         self.search.trending_req.task = Some(cx.spawn(async move |this, cx| {
@@ -230,7 +220,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.search.trending_req.is_current(generation) {
                     return;
@@ -272,9 +262,9 @@ impl WorkspaceView {
         let trimmed = self.nav.global_query.trim().to_owned();
         self.search.query.word.clone_from(&trimmed);
         self.search.query.is_premium = self
-            .auth
-            .session
-            .as_ref()
+            .services
+            .read(cx)
+            .session()
             .is_some_and(|s| s.user.is_premium);
         self.search.autocomplete.dismiss();
 
@@ -307,11 +297,11 @@ impl WorkspaceView {
     fn load_web_tag_info(&mut self, word: &str, cx: &Context<Self>) {
         let generation = self.search.tag_info_req.begin();
         self.search.tag_info = None;
-        let client = self.client.clone();
+        let client = self.client(cx);
         let cookie = self
-            .auth
-            .session
-            .as_ref()
+            .services
+            .read(cx)
+            .session()
             .and_then(|s| s.php_session_id.clone());
         let word_owned = word.to_owned();
 
@@ -333,7 +323,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn run_search_illusts(&mut self, load_more: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         if self.search.query.word.trim().is_empty() {
@@ -352,7 +342,7 @@ impl WorkspaceView {
         };
 
         let query = self.search.query.clone();
-        let client = self.client.clone();
+        let client = self.client(cx);
         cx.notify();
 
         self.search.illusts.request.task = Some(cx.spawn(async move |this, cx| {
@@ -370,7 +360,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.search.illusts.request.is_current(generation) {
                     return;
@@ -407,7 +397,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn run_search_users(&mut self, load_more: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let word = self.search.query.word.trim().to_owned();
@@ -424,7 +414,7 @@ impl WorkspaceView {
             (self.search.users.reset_for_reload(), None)
         };
 
-        let client = self.client.clone();
+        let client = self.client(cx);
         cx.notify();
 
         self.search.users.request.task = Some(cx.spawn(async move |this, cx| {
@@ -442,7 +432,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.search.users.request.is_current(generation) {
                     return;
@@ -471,7 +461,7 @@ impl WorkspaceView {
 
     #[allow(clippy::too_many_arguments)]
     pub fn toggle_follow_artist(
-        &mut self,
+        &self,
         user_id: i64,
         name: String,
         account: String,
@@ -480,64 +470,17 @@ impl WorkspaceView {
         restrict: BookmarkRestrict,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.auth.session.clone() else {
-            return;
-        };
-        self.search.followed_overrides.insert(user_id, follow);
-        let client = self.client.clone();
-        let store = self.store.clone();
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
-                let client = client.clone();
-                async move {
-                    if follow {
-                        client.follow_user(&token, user_id, restrict).await
-                    } else {
-                        client.unfollow_user(&token, user_id).await
-                    }
-                }
-            })
-            .await;
-
-            if result.is_ok() {
-                let _ = run_on_tokio(async move {
-                    if follow {
-                        let row = UpsertFollowedArtist {
-                            user_id,
-                            name,
-                            account,
-                            profile_image_url,
-                            private: restrict.is_private(),
-                            follow_order: 0,
-                        };
-                        let _ = store.upsert_followed_artist(&row).await;
-                    } else {
-                        let _ = store.delete_followed_artist(user_id).await;
-                    }
-                })
-                .await;
-            }
-
-            let _ = this.update(cx, |this, cx| {
-                if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
-                }
-                match result {
-                    Ok(()) => this.schedule_index_reload(cx),
-                    Err(error) if error.requires_reauth() => {
-                        this.search.followed_overrides.insert(user_id, !follow);
-                        this.request_reconnect(error.to_string(), cx);
-                    }
-                    Err(_) => {
-                        this.search.followed_overrides.insert(user_id, !follow);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.services.update(cx, |services, cx| {
+            services.toggle_follow_artist(
+                user_id,
+                name,
+                account,
+                profile_image_url,
+                follow,
+                restrict,
+                cx,
+            );
+        });
     }
 }
 

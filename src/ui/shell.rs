@@ -41,7 +41,7 @@ impl WorkspaceView {
             .items_center()
             .gap_2();
 
-        if let Some(session) = &self.auth.session {
+        if let Some(session) = self.services.read(cx).session() {
             let user = &session.user;
             account = account
                 .child(
@@ -293,14 +293,17 @@ impl WorkspaceView {
                 .child("FOLLOWING"),
         );
 
-        let following_count = self.browse.followed_artists.len();
+        let (following_count, syncing) = {
+            let services = self.services.read(cx);
+            (services.followed_artists.len(), services.sync.syncing)
+        };
         if following_count == 0 {
             side = side.child(
                 div()
                     .px_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if self.sync.syncing {
+                    .child(if syncing {
                         "Loading followed artists…"
                     } else {
                         "No followed artists synced yet"
@@ -317,9 +320,10 @@ impl WorkspaceView {
                             "sidebar-following",
                             following_count,
                             cx.processor(|this, range: Range<usize>, _, cx| {
+                                let followed = this.services.read(cx).followed_artists.clone();
                                 range
                                     .filter_map(|ix| {
-                                        let artist = this.browse.followed_artists.get(ix)?;
+                                        let artist = followed.get(ix)?;
                                         Some(this.render_followed_artist_row(ix, artist, cx))
                                     })
                                     .collect::<Vec<_>>()
@@ -348,7 +352,8 @@ impl WorkspaceView {
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
-        if self.auth.restoring && self.browse.total_count == 0 {
+        let auth = &self.services.read(cx).auth;
+        if auth.restoring && self.browse.total_count == 0 {
             return v_flex()
                 .flex_1()
                 .min_h_0()
@@ -365,23 +370,21 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(login) = &self.auth.login {
+        if let Some(login) = &auth.login {
+            let login_view = login.view();
+            let status = auth.status.clone();
             return v_flex()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .when_some(self.auth.status.as_ref(), |col, status| {
-                    col.child(
-                        div()
-                            .p_3()
-                            .child(Alert::error("auth-error", status.clone())),
-                    )
+                .when_some(status, |col, status| {
+                    col.child(div().p_3().child(Alert::error("auth-error", status)))
                 })
-                .child(div().flex_1().min_h_0().w_full().child(login.view()))
+                .child(div().flex_1().min_h_0().w_full().child(login_view))
                 .into_any_element();
         }
 
-        if self.auth.session.is_some() || self.browse.total_count > 0 {
+        if auth.session.is_some() || self.browse.total_count > 0 {
             return h_flex()
                 .flex_1()
                 .min_h_0()
@@ -399,6 +402,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
+        let status = auth.status.clone();
         v_flex()
             .flex_1()
             .min_h_0()
@@ -406,8 +410,8 @@ impl WorkspaceView {
             .justify_center()
             .gap_4()
             .p_6()
-            .when_some(self.auth.status.as_ref(), |col, status| {
-                col.child(Alert::error("auth-retry-error", status.clone()))
+            .when_some(status, |col, status| {
+                col.child(Alert::error("auth-retry-error", status))
             })
             .child(
                 Button::new("retry-login")
@@ -568,7 +572,7 @@ impl Render for WorkspaceView {
         self.sync_artist_lists(window);
         let root = v_flex()
             .id("pixiview-workspace")
-            .key_context(self.workspace_key_context())
+            .key_context(self.workspace_key_context(cx))
             .track_focus(&self.keyboard_focus)
             .on_key_down(cx.listener(Self::on_workspace_key_down))
             .relative()

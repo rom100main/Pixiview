@@ -268,8 +268,12 @@ impl WorkspaceView {
             .map(|p| Self::context_from_illusts(&p.illusts))
     }
 
-    fn capture_bookmarks_context(&self, illust_id: i64) -> Option<Arc<[ContextIllustItem]>> {
-        let index = self.browse.index.as_ref()?;
+    fn capture_bookmarks_context(
+        &self,
+        illust_id: i64,
+        cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        let index = self.services.read(cx).index.clone()?;
         let indices = &self.browse.illust_indices;
         let pos = indices
             .iter()
@@ -293,9 +297,10 @@ impl WorkspaceView {
     fn capture_detail_context_for_active_page(
         &self,
         illust_id: i64,
+        cx: &Context<Self>,
     ) -> Option<Arc<[ContextIllustItem]>> {
         match self.nav.page {
-            Page::Bookmarks => self.capture_bookmarks_context(illust_id),
+            Page::Bookmarks => self.capture_bookmarks_context(illust_id, cx),
             Page::Home => Some(Self::context_from_illusts(&self.feeds.home.items)),
             Page::Rankings => Some(Self::context_from_illusts(&self.feeds.rankings.items)),
             Page::Feed => Some(Self::context_from_illusts(&self.feeds.feed.items)),
@@ -343,7 +348,7 @@ impl WorkspaceView {
         illust_id: i64,
         cx: &mut Context<Self>,
     ) {
-        let next_context = match self.capture_detail_context_for_active_page(illust_id) {
+        let next_context = match self.capture_detail_context_for_active_page(illust_id, cx) {
             Some(list) if list.iter().any(|item| item.id == illust_id) => Some(list),
             _ if self
                 .detail
@@ -370,14 +375,14 @@ impl WorkspaceView {
         {
             return;
         }
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
 
         let (generation, comments_gen, related_gen) = self.detail.reset_for_load(illust_id);
         cx.notify();
 
-        let client = self.client.clone();
+        let client = self.client(cx);
         let session_for_comments = session.clone();
         let session_for_related = session.clone();
         self.detail.detail_req.task = Some(cx.spawn(async move |this, cx| {
@@ -389,7 +394,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.detail.detail_req.is_current(generation) {
                     return;
@@ -434,7 +439,7 @@ impl WorkspaceView {
         let Some(illust_id) = self.detail.illust_id else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let Some((comments_gen, next_url)) = self.detail.comments.begin_load_more() else {
@@ -460,7 +465,7 @@ impl WorkspaceView {
         load_more: bool,
         cx: &Context<Self>,
     ) {
-        let client = self.client.clone();
+        let client = self.client(cx);
         self.detail.comments.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
@@ -475,7 +480,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.detail.comments.request.is_current(comments_gen) {
                     return;
@@ -493,7 +498,7 @@ impl WorkspaceView {
         let Some(illust_id) = self.detail.illust_id else {
             return;
         };
-        let Some(session) = self.auth.session.clone() else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let Some((related_gen, next_url)) = self.detail.related.begin_load_more() else {
@@ -512,7 +517,7 @@ impl WorkspaceView {
         load_more: bool,
         cx: &Context<Self>,
     ) {
-        let client = self.client.clone();
+        let client = self.client(cx);
         self.detail.related.request.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();
@@ -527,7 +532,7 @@ impl WorkspaceView {
 
             let _ = this.update(cx, |this, cx| {
                 if let Some(fresh) = refreshed {
-                    this.persist_refreshed_session(fresh);
+                    this.persist_refreshed_session(fresh, cx);
                 }
                 if !this.detail.related.request.is_current(related_gen) {
                     return;
@@ -551,16 +556,16 @@ impl WorkspaceView {
             return;
         }
         let Some(cookie) = self
-            .auth
-            .session
-            .as_ref()
+            .services
+            .read(cx)
+            .session()
             .and_then(|s| s.php_session_id.clone())
         else {
             return;
         };
         self.detail.like_status = LikeStatus::Sending;
         self.detail.detail_req.error = None;
-        let client = self.client.clone();
+        let client = self.client(cx);
         cx.notify();
 
         self.detail.like_task = Some(cx.spawn(async move |this, cx| {

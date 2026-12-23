@@ -1,17 +1,16 @@
 //! Shared clickable tag chip displaying `#tag` with optional greyed English translation.
 use gpui_kit::component::{ActiveTheme, Sizable, button::Button, h_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
-
-use crate::ui::WorkspaceView;
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
 
 /// Renders a clickable tag pill (`#name` in foreground, optional translation in muted grey)
-/// that opens Search for `name` on click.
-pub fn render_tag_chip(
+/// that invokes `on_select` with the tag name on click.
+pub fn render_tag_chip<V: 'static>(
     id: SharedString,
     name: &str,
     translated_name: Option<&str>,
-    cx: &Context<WorkspaceView>,
+    on_select: fn(&mut V, &str, &mut Window, &mut Context<V>),
+    cx: &Context<V>,
 ) -> AnyElement {
     let term = name.to_owned();
     let translated = translated_name
@@ -28,7 +27,7 @@ pub fn render_tag_chip(
         .xsmall()
         .accessibility_label(a11y)
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_search_tag(&term, window, cx);
+            on_select(this, &term, window, cx);
         }))
         .child(
             h_flex()

@@ -11,12 +11,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 
-use crate::pixiv::{BookmarkRestrict, UserPreview};
-use crate::ui::WorkspaceView;
-use crate::ui::navigation::Page;
+use crate::pixiv::{BookmarkRestrict, PixivUser, UserPreview};
+
+/// View-agnostic click handlers for [`render_artist_row`].
+pub struct ArtistRowActions<V: 'static> {
+    pub open_artist: fn(&mut V, i64, &mut Window, &mut Context<V>),
+    pub open_illust: fn(&mut V, i64, &mut Window, &mut Context<V>),
+    pub toggle_follow: fn(&mut V, PixivUser, bool, BookmarkRestrict, &mut Window, &mut Context<V>),
+}
+
+impl<V: 'static> Clone for ArtistRowActions<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V: 'static> Copy for ArtistRowActions<V> {}
 
 const PREVIEW_THUMB_COUNT: usize = 3;
 const ARTIST_AVATAR_PX: f32 = 76.0;
@@ -32,10 +45,11 @@ pub const fn artist_row_tile_px(available_width: f32) -> f32 {
     raw.clamp(96.0, 136.0)
 }
 
-fn render_profile_avatar(
+fn render_profile_avatar<V: 'static>(
     preview: &UserPreview,
     id_prefix: &'static str,
-    cx: &Context<WorkspaceView>,
+    actions: ArtistRowActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let user_id = preview.user.id;
     let avatar_url = preview
@@ -55,8 +69,8 @@ fn render_profile_avatar(
         .overflow_hidden()
         .bg(cx.theme().muted)
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.navigate_to(Page::Artist(user_id), cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            (actions.open_artist)(this, user_id, window, cx);
         }))
         .child(
             h_flex()
@@ -80,20 +94,16 @@ fn render_profile_avatar(
         .into_any_element()
 }
 
-fn render_artist_info_column(
+fn render_artist_info_column<V: 'static>(
     preview: &UserPreview,
     is_followed: bool,
     id_prefix: &'static str,
-    cx: &Context<WorkspaceView>,
+    actions: ArtistRowActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let user_id = preview.user.id;
     let artist_name = preview.user.name.clone();
-    let artist_account = preview.user.account.clone();
-    let avatar_url = preview.user.profile_image_urls.medium.clone();
-
-    let follow_name = artist_name.clone();
-    let follow_account = artist_account;
-    let follow_avatar = avatar_url;
+    let follow_user = preview.user.clone();
 
     let follow_btn = Button::new(SharedString::from(format!("{id_prefix}-follow-{user_id}")))
         .small()
@@ -103,14 +113,13 @@ fn render_artist_info_column(
             IconName::UserPlus
         })
         .label(if is_followed { "Following" } else { "Follow" })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_follow_artist(
-                user_id,
-                follow_name.clone(),
-                follow_account.clone(),
-                follow_avatar.clone(),
+        .on_click(cx.listener(move |this, _, window, cx| {
+            (actions.toggle_follow)(
+                this,
+                follow_user.clone(),
                 !is_followed,
                 BookmarkRestrict::Public,
+                window,
                 cx,
             );
         }));
@@ -133,8 +142,8 @@ fn render_artist_info_column(
                 .text_color(cx.theme().foreground)
                 .truncate()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate_to(Page::Artist(user_id), cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    (actions.open_artist)(this, user_id, window, cx);
                 }))
                 .child(artist_name),
         )
@@ -153,13 +162,14 @@ fn render_artist_info_column(
 
 /// Renders an artist card with square profile image, vertical `[Name / @account / Follow]` column,
 /// and 3 square rounded preview artworks.
-pub fn render_artist_row(
+pub fn render_artist_row<V: 'static>(
     preview: &UserPreview,
     is_followed: bool,
     focused: bool,
     tile_px: f32,
     id_prefix: &'static str,
-    cx: &Context<WorkspaceView>,
+    actions: ArtistRowActions<V>,
+    cx: &Context<V>,
 ) -> AnyElement {
     let user_id = preview.user.id;
     let radius = cx.theme().radius;
@@ -190,8 +200,8 @@ pub fn render_artist_row(
                 .overflow_hidden()
                 .bg(cx.theme().muted)
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_illust_from_active_list(illust_id, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    (actions.open_illust)(this, illust_id, window, cx);
                 }))
                 .child(
                     h_flex()
@@ -245,11 +255,12 @@ pub fn render_artist_row(
                         .min_w_0()
                         .items_center()
                         .gap_4()
-                        .child(render_profile_avatar(preview, id_prefix, cx))
+                        .child(render_profile_avatar(preview, id_prefix, actions, cx))
                         .child(render_artist_info_column(
                             preview,
                             is_followed,
                             id_prefix,
+                            actions,
                             cx,
                         )),
                 )

@@ -2,11 +2,13 @@
 mod async_state;
 mod auth;
 mod components;
+mod events;
 mod favorites_panel;
 mod keyboard;
 mod navigation;
 mod pages;
 mod projection;
+mod services;
 mod shell;
 mod sync;
 
@@ -21,12 +23,14 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListOffset,
-    ListState, Subscription, Task, UniformListScrollHandle, Window, px,
+    AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListOffset, ListState,
+    Subscription, Task, UniformListScrollHandle, Window, px,
 };
 
-use self::auth::AuthState;
+use self::components::artist_row::ArtistRowActions;
+use self::components::illust_card::CardActions;
 use self::components::remote_feed::{FeedKind, RemoteFeeds};
+use self::events::AppEvent;
 use self::favorites_panel::BookmarkEditorState;
 use self::keyboard::KeyboardNavigation;
 use self::navigation::{NavigationHistory, NavigationSnapshot, Page};
@@ -34,12 +38,11 @@ use self::pages::artist_profile::ArtistProfileState;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailState};
 use self::pages::search::{SearchControls, SearchState};
 use self::projection::{GRID_GAP_PX, compute_tile_px, grid_row_count, sync_list_rows};
-use self::sync::SyncState;
+use self::services::AppServices;
 use crate::db::{
-    BookmarkIndex, BookmarkStore, FilterState, FollowedArtistRow, IndexedArtistEntry,
-    IndexedTagEntry, SortOrder,
+    BookmarkStore, FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder,
 };
-use crate::pixiv::PixivClient;
+use crate::pixiv::{AuthSession, PixivClient};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(30);
 /// Left sidebar width (`w_56` = 14rem = 224px).
@@ -82,49 +85,35 @@ impl Default for NavState {
 
 struct BrowseState {
     filter: FilterState,
-    index: Option<Arc<BookmarkIndex>>,
     illust_indices: Arc<[u32]>,
     unfiltered_tags: Arc<[IndexedTagEntry]>,
     visible_tags: Arc<[IndexedTagEntry]>,
     unfiltered_artists: Arc<[IndexedArtistEntry]>,
     visible_artists: Arc<[IndexedArtistEntry]>,
-    followed_artists: Arc<[FollowedArtistRow]>,
     total_count: usize,
-    index_generation: Generation,
-    index_task: Option<Task<()>>,
     search_debounce_task: Option<Task<()>>,
-    status: Option<String>,
 }
 
 impl Default for BrowseState {
     fn default() -> Self {
         Self {
             filter: FilterState::default(),
-            index: None,
             illust_indices: Arc::from([]),
             unfiltered_tags: Arc::from([]),
             visible_tags: Arc::from([]),
             unfiltered_artists: Arc::from([]),
             visible_artists: Arc::from([]),
-            followed_artists: Arc::from([]),
             total_count: 0,
-            index_generation: Generation::default(),
-            index_task: None,
             search_debounce_task: None,
-            status: None,
         }
     }
 }
 
 /// Root desktop view for Pixiview.
 pub struct WorkspaceView {
-    client: PixivClient,
-    store: BookmarkStore,
-    window_handle: AnyWindowHandle,
+    services: Entity<AppServices>,
     nav: NavState,
     keyboard: KeyboardNavigation,
-    auth: AuthState,
-    sync: SyncState,
     browse: BrowseState,
     feeds: RemoteFeeds,
     search: SearchState,
@@ -150,6 +139,29 @@ pub struct WorkspaceView {
 }
 
 impl WorkspaceView {
+    pub(in crate::ui) const CARD_ACTIONS: CardActions<Self> = CardActions {
+        open_illust: |this, id, _, cx| this.open_illust_from_active_list(id, cx),
+        open_artist: |this, id, _, cx| this.navigate_to(Page::Artist(id), cx),
+        favorite: |this, id, _, cx| this.on_card_favorite_clicked(id, cx),
+        edit: |this, id, _, cx| this.open_bookmark_editor_by_id(id, cx),
+    };
+
+    pub(in crate::ui) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions {
+        open_artist: |this, id, _, cx| this.navigate_to(Page::Artist(id), cx),
+        open_illust: |this, id, _, cx| this.open_illust_from_active_list(id, cx),
+        toggle_follow: |this, user, follow, restrict, _, cx| {
+            this.toggle_follow_artist(
+                user.id,
+                user.name,
+                user.account,
+                user.profile_image_urls.medium,
+                follow,
+                restrict,
+                cx,
+            );
+        },
+    };
+
     #[must_use]
     pub fn new(
         client: PixivClient,
@@ -157,6 +169,10 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let window_handle = window.window_handle();
+        let services = cx.new(|_| AppServices::new(client, store, window_handle));
+        let services_sub = cx.subscribe(&services, Self::on_app_event);
+
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search Pixiv illustrations or artists…")
         });
@@ -192,6 +208,7 @@ impl WorkspaceView {
         let sort_sub = cx.subscribe_in(&sort_select, window, Self::on_sort_select_event);
         let (search_controls, search_subs) = SearchControls::new(window, cx);
         let mut subscriptions = vec![
+            services_sub,
             global_search_sub,
             search_sub,
             tag_search_sub,
@@ -202,13 +219,9 @@ impl WorkspaceView {
         subscriptions.extend(search_subs);
 
         Self {
-            client,
-            store,
-            window_handle: window.window_handle(),
+            services,
             nav: NavState::default(),
             keyboard: KeyboardNavigation::default(),
-            auth: AuthState::default(),
-            sync: SyncState::default(),
             browse: BrowseState::default(),
             feeds: RemoteFeeds::default(),
             search: SearchState::default(),
@@ -232,6 +245,107 @@ impl WorkspaceView {
             last_tile_px: 150.0,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn on_app_event(
+        &mut self,
+        _services: Entity<AppServices>,
+        event: &AppEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AppEvent::SessionAuthenticated => {
+                self.on_page_entered(cx);
+                cx.notify();
+            }
+            AppEvent::SessionSignedOut => {
+                self.browse.search_debounce_task = None;
+                self.feeds.clear_all();
+                self.search.clear();
+                self.detail.clear();
+                self.artist.clear();
+                self.editor.clear();
+                self.nav.history.clear();
+                cx.notify();
+            }
+            AppEvent::SessionUpdated | AppEvent::SyncUpdated | AppEvent::ArtistFollowMutated => {
+                cx.notify();
+            }
+            AppEvent::IndexReloaded => {
+                let user_tags = self.services.read(cx).user_tags.clone();
+                self.editor.user_tags = user_tags;
+                self.editor.rebuild_rows();
+                self.apply_grid_filter(false, cx);
+            }
+            AppEvent::BookmarkMutated {
+                illust_id,
+                bookmarked,
+            } => {
+                self.set_remote_bookmarked_flag(*illust_id, *bookmarked);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn restore_saved_session(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.services
+            .update(cx, |services, cx| services.restore_saved_session(window, cx))
+    }
+
+    pub fn start_login(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.services
+            .update(cx, |services, cx| services.start_login(window, cx));
+    }
+
+    pub fn sign_out(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.services
+            .update(cx, |services, cx| services.sign_out(window, cx));
+    }
+
+    pub fn start_sync(&self, cx: &mut Context<Self>) {
+        self.services.update(cx, AppServices::start_sync);
+    }
+
+    pub fn schedule_index_reload(&self, cx: &mut Context<Self>) {
+        self.services
+            .update(cx, |services, cx| services.schedule_index_reload(cx));
+    }
+
+    pub(in crate::ui) fn session(&self, cx: &Context<Self>) -> Option<AuthSession> {
+        self.services.read(cx).session_cloned()
+    }
+
+    pub(in crate::ui) fn client(&self, cx: &Context<Self>) -> PixivClient {
+        self.services.read(cx).client.clone()
+    }
+
+    pub(in crate::ui) fn store(&self, cx: &Context<Self>) -> BookmarkStore {
+        self.services.read(cx).store.clone()
+    }
+
+    pub(in crate::ui) fn persist_refreshed_session(
+        &self,
+        fresh: AuthSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.services
+            .update(cx, |services, cx| services.persist_refreshed_session(fresh, cx));
+    }
+
+    pub(in crate::ui) fn request_reconnect(&self, reason: String, cx: &mut Context<Self>) {
+        self.services
+            .update(cx, |services, cx| services.request_reconnect(reason, cx));
+    }
+
+    pub(in crate::ui) fn notify_bookmark_mutated(
+        &self,
+        illust_id: i64,
+        bookmarked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.services.update(cx, |_, cx| {
+            AppServices::notify_bookmark_mutated(illust_id, bookmarked, cx);
+        });
     }
 
     fn current_snapshot(&self) -> NavigationSnapshot {
@@ -482,7 +596,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn apply_tag_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = &self.browse.index {
+        if let Some(index) = self.services.read(cx).index.clone() {
             self.browse.visible_tags = index.filter_tags(
                 &self.browse.unfiltered_tags,
                 &self.browse.filter.tag_search_query,
@@ -492,7 +606,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn apply_artist_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = &self.browse.index {
+        if let Some(index) = self.services.read(cx).index.clone() {
             self.browse.visible_artists = index.filter_artists(
                 &self.browse.unfiltered_artists,
                 &self.browse.filter.artist_search_query,
@@ -502,7 +616,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn apply_sort_only(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = &self.browse.index {
+        if let Some(index) = self.services.read(cx).index.clone() {
             self.browse.illust_indices = index.query_illusts_only(&self.browse.filter);
             self.browse.total_count = self.browse.illust_indices.len();
             self.content_scroll.scroll_to(ListOffset::default());
@@ -513,7 +627,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn apply_grid_filter(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
-        if let Some(index) = &self.browse.index {
+        if let Some(index) = self.services.read(cx).index.clone() {
             let result = index.query(&self.browse.filter);
             self.browse.illust_indices = result.illust_indices;
             self.browse.total_count = self.browse.illust_indices.len();

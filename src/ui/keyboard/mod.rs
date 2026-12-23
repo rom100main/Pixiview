@@ -169,12 +169,11 @@ fn step_slice_index(current: usize, len: usize, forward: bool) -> Option<usize> 
 }
 
 impl WorkspaceView {
-    pub(super) const fn workspace_key_context(&self) -> &'static str {
+    pub(super) fn workspace_key_context(&self, cx: &Context<Self>) -> &'static str {
+        let auth = &self.services.read(cx).auth;
         if self.detail.lightbox.is_open() {
             "Pixiview Lightbox"
-        } else if self.auth.login.is_none()
-            && (self.auth.session.is_some() || self.browse.total_count > 0)
-        {
+        } else if auth.login.is_none() && (auth.session.is_some() || self.browse.total_count > 0) {
             "Pixiview NavReady"
         } else {
             "Pixiview"
@@ -246,7 +245,7 @@ impl WorkspaceView {
         });
         let _ = self
             .keyboard
-            .focus_region(KeyboardRegion::Favorites, self.region_layout());
+            .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
         self.keyboard.set_favorites_cursor(target);
         if let Some(ix) = target {
             self.reveal_keyboard_index(KeyboardRegion::Favorites, ix);
@@ -312,10 +311,10 @@ impl WorkspaceView {
         cols
     }
 
-    pub(super) fn region_layout(&self) -> RegionLayout {
+    pub(super) fn region_layout(&self, cx: &Context<Self>) -> RegionLayout {
         let sidebar_count = Page::SIDEBAR_NAV
             .len()
-            .saturating_add(self.browse.followed_artists.len());
+            .saturating_add(self.services.read(cx).followed_artists.len());
         let content = match self.nav.page {
             Page::Bookmarks => ContentLayout::Grid {
                 count: self.browse.illust_indices.len(),
@@ -496,7 +495,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let layout = self.region_layout();
+        let layout = self.region_layout(cx);
         let target = if region == KeyboardRegion::Favorites {
             self.keyboard.set_region(KeyboardRegion::Favorites);
             let _ = self
@@ -560,11 +559,11 @@ impl WorkspaceView {
             });
             let _ = self
                 .keyboard
-                .focus_region(KeyboardRegion::Favorites, self.region_layout());
+                .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
             self.keyboard.set_favorites_cursor(next);
             next
         } else {
-            self.keyboard.move_vertical(down, self.region_layout())
+            self.keyboard.move_vertical(down, self.region_layout(cx))
         };
 
         if let Some(index) = target {
@@ -575,7 +574,7 @@ impl WorkspaceView {
     }
 
     fn handle_move_horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout()) {
+        if let Some(index) = self.keyboard.move_horizontal(right, self.region_layout(cx)) {
             self.reveal_keyboard_index(self.keyboard.region(), index);
         }
         window.focus(&self.keyboard_focus, cx);
@@ -585,7 +584,7 @@ impl WorkspaceView {
     fn handle_move_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .keyboard
-            .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout())
+            .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout(cx))
         {
             if self.keyboard.region() == KeyboardRegion::Favorites {
                 let snapped =
@@ -611,11 +610,11 @@ impl WorkspaceView {
             });
             let _ = self
                 .keyboard
-                .focus_region(KeyboardRegion::Favorites, self.region_layout());
+                .focus_region(KeyboardRegion::Favorites, self.region_layout(cx));
             self.keyboard.set_favorites_cursor(next);
             next
         } else {
-            self.keyboard.move_to_edge(end, self.region_layout())
+            self.keyboard.move_to_edge(end, self.region_layout(cx))
         };
 
         if let Some(index) = target {
@@ -708,12 +707,17 @@ impl WorkspaceView {
         }
     }
 
-    fn focused_content_illust_id(&self) -> Option<i64> {
+    fn focused_content_illust_id(&self, cx: &Context<Self>) -> Option<i64> {
         let index = self.keyboard.cursor(KeyboardRegion::Content)?;
         match self.nav.page {
             Page::Bookmarks => {
                 let illust_idx = *self.browse.illust_indices.get(index)?;
-                self.browse.index.as_ref()?.illust(illust_idx).map(|c| c.id)
+                self.services
+                    .read(cx)
+                    .index
+                    .as_ref()?
+                    .illust(illust_idx)
+                    .map(|c| c.id)
             }
             Page::Home => self.feeds.home.items.get(index).map(|i| i.id),
             Page::Rankings => self.feeds.rankings.items.get(index).map(|i| i.id),
@@ -773,11 +777,11 @@ impl WorkspaceView {
                 if let Some((_, _, page)) = Page::SIDEBAR_NAV.get(index) {
                     self.navigate_to(page.clone(), cx);
                     self.keyboard.set_region(KeyboardRegion::Content);
-                } else if let Some(artist) = index
+                } else if let Some(artist_id) = index
                     .checked_sub(Page::SIDEBAR_NAV.len())
-                    .and_then(|ix| self.browse.followed_artists.get(ix))
+                    .and_then(|ix| self.services.read(cx).followed_artists.get(ix))
+                    .map(|artist| artist.user_id)
                 {
-                    let artist_id = artist.user_id;
                     self.navigate_to(Page::Artist(artist_id), cx);
                     self.keyboard.set_region(KeyboardRegion::Content);
                 }
@@ -791,7 +795,7 @@ impl WorkspaceView {
             KeyboardRegion::Content => {
                 if matches!(self.nav.page, Page::IllustDetail(_)) {
                     if self.keyboard.is_visible()
-                        && let Some(related_id) = self.focused_content_illust_id()
+                        && let Some(related_id) = self.focused_content_illust_id(cx)
                     {
                         self.open_illust_from_active_list(related_id, cx);
                     } else {
@@ -825,7 +829,7 @@ impl WorkspaceView {
                         }
                     }
                     _ => {
-                        if let Some(illust_id) = self.focused_content_illust_id() {
+                        if let Some(illust_id) = self.focused_content_illust_id(cx) {
                             self.open_illust_from_active_list(illust_id, cx);
                         }
                     }
@@ -854,7 +858,8 @@ impl WorkspaceView {
                     .cursor(KeyboardRegion::Content)
                     .and_then(|ix| {
                         let illust_idx = *self.browse.illust_indices.get(ix)?;
-                        self.browse
+                        self.services
+                            .read(cx)
                             .index
                             .as_ref()?
                             .illust(illust_idx)
@@ -888,7 +893,7 @@ impl WorkspaceView {
             KeyboardRegion::Content => {
                 if let Page::IllustDetail(illust_id) = self.nav.page {
                     let target_id = if self.keyboard.is_visible() {
-                        self.focused_content_illust_id().unwrap_or(illust_id)
+                        self.focused_content_illust_id(cx).unwrap_or(illust_id)
                     } else {
                         illust_id
                     };
@@ -903,13 +908,13 @@ impl WorkspaceView {
                     && self.search.tab == SearchTab::Illustrations
                     && self.search.query.word.trim().is_empty()
                 {
-                    if let Some(illust_id) = self.focused_content_illust_id() {
+                    if let Some(illust_id) = self.focused_content_illust_id(cx) {
                         self.open_illust_from_active_list(illust_id, cx);
                     }
                     window.focus(&self.keyboard_focus, cx);
                     return;
                 }
-                if let Some(illust_id) = self.focused_content_illust_id() {
+                if let Some(illust_id) = self.focused_content_illust_id(cx) {
                     if self.nav.page == Page::Bookmarks {
                         self.open_bookmark_editor_by_id(illust_id, cx);
                     } else {
@@ -967,7 +972,7 @@ impl WorkspaceView {
         };
 
         if let Some(user) = target_user {
-            let currently_followed = self.is_artist_followed(user.id, user.is_followed);
+            let currently_followed = self.is_artist_followed(user.id, user.is_followed, cx);
             self.toggle_follow_artist(
                 user.id,
                 user.name,
