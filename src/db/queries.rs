@@ -191,9 +191,11 @@ async fn query_illusts(
 ) -> Result<Vec<IllustCard>, DbError> {
     let order_by = filter.sort.order_by_sql();
     let sql = format!(
-        "SELECT i.id, i.title, i.square_medium_url, i.bookmark_private, \
+        "SELECT i.id, i.user_id, COALESCE(u.name, ''), u.profile_image_url, \
+                i.title, i.square_medium_url, i.bookmark_private, \
                 i.x_restrict, i.illust_ai_type, i.page_count \
          FROM illusts i \
+         LEFT JOIN users u ON u.id = i.user_id \
          WHERE {where_sql} \
          ORDER BY {order_by}"
     );
@@ -211,26 +213,38 @@ async fn query_illusts(
         let id: i64 = row
             .get(0)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let title: String = row
+        let user_id: i64 = row
             .get(1)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let square_medium_url: String = row
+        let artist_name: String = row
             .get(2)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let bookmark_private: i64 = row
+        let artist_avatar_url: Option<String> = row
             .get(3)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let x_restrict: i64 = row
+        let title: String = row
             .get(4)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let illust_ai_type: i64 = row
+        let square_medium_url: String = row
             .get(5)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let page_count: i64 = row
+        let bookmark_private: i64 = row
             .get(6)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let x_restrict: i64 = row
+            .get(7)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let illust_ai_type: i64 = row
+            .get(8)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let page_count: i64 = row
+            .get(9)
             .map_err(|error| DbError::Query(error.to_string()))?;
         illusts.push(IllustCard {
             id,
+            user_id,
+            artist_name,
+            artist_avatar_url,
             title,
             square_medium_url,
             bookmark_private: bookmark_private != 0,

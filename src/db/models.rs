@@ -70,6 +70,9 @@ pub struct UpsertBookmark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IllustCard {
     pub id: i64,
+    pub user_id: i64,
+    pub artist_name: String,
+    pub artist_avatar_url: Option<String>,
     pub title: String,
     pub square_medium_url: String,
     pub bookmark_private: bool,

@@ -72,10 +72,12 @@ pub async fn load_illusts(
 
     let mut rows = conn
         .query(
-            "SELECT id, title, square_medium_url, bookmark_private, x_restrict, \
-                    illust_ai_type, page_count, bookmark_order, create_date, \
-                    total_bookmarks, search_text \
-             FROM illusts",
+            "SELECT i.id, i.user_id, COALESCE(u.name, ''), u.profile_image_url, \
+                    i.title, i.square_medium_url, i.bookmark_private, i.x_restrict, \
+                    i.illust_ai_type, i.page_count, i.bookmark_order, i.create_date, \
+                    i.total_bookmarks, i.search_text \
+             FROM illusts i \
+             LEFT JOIN users u ON u.id = i.user_id",
             (),
         )
         .await
@@ -88,35 +90,44 @@ pub async fn load_illusts(
         let id: i64 = row
             .get(0)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let title: String = row
+        let user_id: i64 = row
             .get(1)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let square_medium_url: String = row
+        let artist_name: String = row
             .get(2)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let bookmark_private_i64: i64 = row
+        let artist_avatar_url: Option<String> = row
             .get(3)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let x_restrict: i64 = row
+        let title: String = row
             .get(4)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let illust_ai_type: i64 = row
+        let square_medium_url: String = row
             .get(5)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let page_count: i64 = row
+        let bookmark_private_i64: i64 = row
             .get(6)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let bookmark_order: i64 = row
+        let x_restrict: i64 = row
             .get(7)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let create_date: String = row
+        let illust_ai_type: i64 = row
             .get(8)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let total_bookmarks: i64 = row
+        let page_count: i64 = row
             .get(9)
             .map_err(|error| DbError::Query(error.to_string()))?;
-        let search_text: String = row
+        let bookmark_order: i64 = row
             .get(10)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let create_date: String = row
+            .get(11)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let total_bookmarks: i64 = row
+            .get(12)
+            .map_err(|error| DbError::Query(error.to_string()))?;
+        let search_text: String = row
+            .get(13)
             .map_err(|error| DbError::Query(error.to_string()))?;
 
         let bookmark_private = bookmark_private_i64 != 0;
@@ -135,6 +146,9 @@ pub async fn load_illusts(
         illusts.push(IndexedIllust {
             card: IllustCard {
                 id,
+                user_id,
+                artist_name,
+                artist_avatar_url,
                 title,
                 square_medium_url,
                 bookmark_private,

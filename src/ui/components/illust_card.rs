@@ -44,9 +44,9 @@ impl CardData {
             x_restrict: card.x_restrict,
             is_ai: card.illust_ai_type == 2,
             is_bookmarked: true,
-            artist_id: None,
-            artist_name: None,
-            artist_avatar_url: None,
+            artist_id: Some(card.user_id),
+            artist_name: (!card.artist_name.is_empty()).then(|| card.artist_name.clone()),
+            artist_avatar_url: card.artist_avatar_url.clone(),
         }
     }
 
@@ -84,8 +84,8 @@ pub struct CardOptions {
 
 impl CardOptions {
     pub const BOOKMARKS: Self = Self {
-        show_title: false,
-        show_artist: false,
+        show_title: true,
+        show_artist: true,
         edit_mode: true,
         rank_badge: None,
         id_prefix: "bm",
