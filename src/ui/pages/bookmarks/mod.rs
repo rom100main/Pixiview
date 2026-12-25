@@ -1,6 +1,7 @@
 //! Local Bookmarks page GPUI entity: scrollable search/filter/tag/artist header (item 0)
 //! paired with the 6-wide virtualized illustration grid (items `1..=row_count`).
 mod artist_panel;
+mod facet_panel;
 mod filters;
 mod tag_panel;
 mod toolbar;
