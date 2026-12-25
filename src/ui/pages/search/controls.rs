@@ -113,6 +113,17 @@ impl SearchControls {
     }
 }
 
+fn resolve_select_confirm<T: Copy>(
+    all: &[T],
+    label_of: fn(T) -> &'static str,
+    event: &SelectEvent<Vec<&'static str>>,
+) -> Option<T> {
+    let SelectEvent::Confirm(Some(label)) = event else {
+        return None;
+    };
+    all.iter().copied().find(|&v| label_of(v) == *label)
+}
+
 impl SearchView {
     fn on_search_target_select(
         &mut self,
@@ -121,10 +132,7 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&target) = SearchTarget::ALL.iter().find(|v| v.label() == *label)
+        if let Some(target) = resolve_select_confirm(SearchTarget::ALL, SearchTarget::label, event)
             && self.state.query.target != target
         {
             self.state.query.target = target;
@@ -139,10 +147,8 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&work_type) = SearchWorkType::ALL.iter().find(|v| v.label() == *label)
+        if let Some(work_type) =
+            resolve_select_confirm(SearchWorkType::ALL, SearchWorkType::label, event)
             && self.state.query.work_type != work_type
         {
             self.state.query.work_type = work_type;
@@ -158,10 +164,8 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&range) = SearchDateRange::ALL.iter().find(|v| v.label() == *label)
+        if let Some(range) =
+            resolve_select_confirm(SearchDateRange::ALL, SearchDateRange::label, event)
             && self.state.query.date_range != range
         {
             self.state.query.date_range = range;
@@ -180,10 +184,8 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&rating) = SearchAgeRating::ALL.iter().find(|v| v.label() == *label)
+        if let Some(rating) =
+            resolve_select_confirm(SearchAgeRating::ALL, SearchAgeRating::label, event)
             && self.state.query.rating != rating
         {
             let needs_refetch =
@@ -205,10 +207,8 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&pop) = PopularityTag::ALL.iter().find(|v| v.label() == *label)
+        if let Some(pop) =
+            resolve_select_confirm(PopularityTag::ALL, PopularityTag::label, event)
             && self.state.query.popularity != pop
         {
             self.state.query.popularity = pop;
@@ -223,10 +223,7 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(label)) = event else {
-            return;
-        };
-        if let Some(&sort) = SearchSort::ALL.iter().find(|v| v.label() == *label)
+        if let Some(sort) = resolve_select_confirm(SearchSort::ALL, SearchSort::label, event)
             && self.state.query.sort != sort
         {
             self.state.query.sort = sort;

@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::pixiv::{FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::central_available_width;
-use crate::ui::components::illust_card::{CardActions, CardOptions};
+use crate::ui::components::illust_card::{CardActions, CardOptions, IllustCardHost};
 use crate::ui::components::page_status::render_paginated_status;
 use crate::ui::components::paginated_grid::{
     GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
@@ -21,7 +21,6 @@ use crate::ui::components::paginated_grid::{
 };
 use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::events::{AppEvent, NavEvent};
-use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::{GRID_COLUMNS, grid_row_count};
 use crate::ui::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
@@ -38,43 +37,26 @@ pub struct FeedsView {
 
 impl EventEmitter<NavEvent> for FeedsView {}
 
+impl IllustCardHost for FeedsView {
+    fn card_context_list(
+        &self,
+        _illust_id: i64,
+        _cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        Some(self.context_list(self.active_kind))
+    }
+
+    fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        Self::find_cached_illust(self, illust_id)
+    }
+
+    fn set_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) -> bool {
+        Self::set_bookmarked_flag(self, illust_id, bookmarked)
+    }
+}
+
 impl FeedsView {
-    const CARD_ACTIONS: CardActions<Self> = CardActions {
-        open_illust: |this, illust_id, _, cx| {
-            let context = this.context_list(this.active_kind);
-            cx.emit(NavEvent::OpenPage {
-                page: Page::IllustDetail(illust_id),
-                detail_context: Some(context),
-            });
-        },
-        open_artist: |_, artist_id, _, cx| {
-            cx.emit(NavEvent::OpenPage {
-                page: Page::Artist(artist_id),
-                detail_context: None,
-            });
-        },
-        favorite: |this, illust_id, _, cx| {
-            let cached = this.find_cached_illust(illust_id);
-            let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
-            if add_if_unbookmarked {
-                this.set_bookmarked_flag(illust_id, true);
-                cx.notify();
-            }
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: cached.map(Box::new),
-                add_if_unbookmarked,
-            });
-        },
-        edit: |this, illust_id, _, cx| {
-            let cached = this.find_cached_illust(illust_id);
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: cached.map(Box::new),
-                add_if_unbookmarked: false,
-            });
-        },
-    };
+    const CARD_ACTIONS: CardActions<Self> = CardActions::for_host();
 
     #[must_use]
     pub fn new(services: Entity<AppServices>, cx: &mut Context<Self>) -> Self {
@@ -175,14 +157,7 @@ impl FeedsView {
 
     #[must_use]
     pub fn context_list(&self, kind: FeedKind) -> Arc<[ContextIllustItem]> {
-        Arc::from(
-            self.feeds
-                .get(kind)
-                .items
-                .iter()
-                .map(ContextIllustItem::from_remote)
-                .collect::<Vec<_>>(),
-        )
+        ContextIllustItem::list_from_remote(&self.feeds.get(kind).items)
     }
 
     #[must_use]

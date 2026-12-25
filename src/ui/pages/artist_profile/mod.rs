@@ -9,12 +9,11 @@ use crate::pixiv::{
     BookmarkRestrict, FollowState, PixivIllust, SocialLink, UserDetail, UserPreview, UserWorkType,
 };
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
-use crate::ui::components::artist_row::ArtistRowActions;
-use crate::ui::components::illust_card::CardActions;
+use crate::ui::components::artist_row::{ArtistRowActions, ArtistRowHost};
+use crate::ui::components::illust_card::{CardActions, IllustCardHost};
 use crate::ui::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::keyboard::ContentLayout;
-use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::GRID_COLUMNS;
 use crate::ui::services::AppServices;
@@ -122,64 +121,33 @@ pub struct ArtistProfileView {
 
 impl EventEmitter<NavEvent> for ArtistProfileView {}
 
-impl ArtistProfileView {
-    pub(super) const CARD_ACTIONS: CardActions<Self> = CardActions {
-        open_illust: |this, illust_id, _, cx| {
-            let context = this.context_list_for(illust_id);
-            cx.emit(NavEvent::OpenPage {
-                page: Page::IllustDetail(illust_id),
-                detail_context: context,
-            });
-        },
-        open_artist: |_, artist_id, _, cx| {
-            cx.emit(NavEvent::OpenPage {
-                page: Page::Artist(artist_id),
-                detail_context: None,
-            });
-        },
-        favorite: |this, illust_id, _, cx| {
-            let cached = this.find_cached_illust(illust_id);
-            let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
-            if add_if_unbookmarked {
-                this.set_bookmarked_flag(illust_id, true);
-                cx.notify();
-            }
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: cached.map(Box::new),
-                add_if_unbookmarked,
-            });
-        },
-        edit: |this, illust_id, _, cx| {
-            let cached = this.find_cached_illust(illust_id);
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: cached.map(Box::new),
-                add_if_unbookmarked: false,
-            });
-        },
-    };
+impl IllustCardHost for ArtistProfileView {
+    fn card_context_list(
+        &self,
+        illust_id: i64,
+        _cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        self.context_list_for(illust_id)
+    }
 
-    pub(super) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions {
-        open_artist: |_, artist_id, _, cx| {
-            cx.emit(NavEvent::OpenPage {
-                page: Page::Artist(artist_id),
-                detail_context: None,
-            });
-        },
-        open_illust: |this, illust_id, _, cx| {
-            let context = this.context_list_for(illust_id);
-            cx.emit(NavEvent::OpenPage {
-                page: Page::IllustDetail(illust_id),
-                detail_context: context,
-            });
-        },
-        toggle_follow: |this, user, follow, restrict, _, cx| {
-            this.services.update(cx, |services, cx| {
-                services.toggle_follow_user(&user, follow, restrict, cx);
-            });
-        },
-    };
+    fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        Self::find_cached_illust(self, illust_id)
+    }
+
+    fn set_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) -> bool {
+        Self::set_bookmarked_flag(self, illust_id, bookmarked)
+    }
+}
+
+impl ArtistRowHost for ArtistProfileView {
+    fn services(&self) -> &Entity<AppServices> {
+        &self.services
+    }
+}
+
+impl ArtistProfileView {
+    pub(super) const CARD_ACTIONS: CardActions<Self> = CardActions::for_host();
+    pub(super) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions::for_host();
 
     #[must_use]
     pub fn new(services: Entity<AppServices>, cx: &mut Context<Self>) -> Self {
@@ -310,22 +278,11 @@ impl ArtistProfileView {
                 .items
                 .iter()
                 .find(|p| p.illusts.iter().any(|i| i.id == illust_id))
-                .map(|p| {
-                    Arc::from(
-                        p.illusts
-                            .iter()
-                            .map(ContextIllustItem::from_remote)
-                            .collect::<Vec<_>>(),
-                    )
-                }),
-            tab => self.state.works_feed(tab).map(|feed| {
-                Arc::from(
-                    feed.items
-                        .iter()
-                        .map(ContextIllustItem::from_remote)
-                        .collect::<Vec<_>>(),
-                )
-            }),
+                .map(|p| ContextIllustItem::list_from_remote(&p.illusts)),
+            tab => self
+                .state
+                .works_feed(tab)
+                .map(|feed| ContextIllustItem::list_from_remote(&feed.items)),
         }
     }
 

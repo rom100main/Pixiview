@@ -1,4 +1,6 @@
 //! Reusable square illustration card used across all 6-wide grids in Pixiview.
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -7,14 +9,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    AnyElement, Context, EventEmitter, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 
 use super::avatar::render_artist_chip;
 use super::badges::{render_ai_badge, render_overlay_pill, render_x_restrict_badge};
 use crate::db::IllustCard;
 use crate::pixiv::{PixivIllust, PixivImageUrls};
+use crate::ui::events::NavEvent;
+use crate::ui::navigation::Page;
+use crate::ui::pages::illust_detail::ContextIllustItem;
 
 /// Returns the best thumbnail URL (`square_medium` falling back to `medium` when empty).
 #[must_use]
@@ -41,6 +46,70 @@ impl<V: 'static> Clone for CardActions<V> {
 }
 
 impl<V: 'static> Copy for CardActions<V> {}
+
+/// Host interface implemented by GPUI page views that mount [`render_illust_card`] grids.
+pub trait IllustCardHost: EventEmitter<NavEvent> + Sized + 'static {
+    fn card_context_list(
+        &self,
+        illust_id: i64,
+        cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>>;
+
+    fn find_cached_illust(&self, _illust_id: i64) -> Option<PixivIllust> {
+        None
+    }
+
+    fn set_bookmarked_flag(&mut self, _illust_id: i64, _bookmarked: bool) -> bool {
+        false
+    }
+}
+
+/// Handles a favorite heart click on any [`IllustCardHost`], flipping local bookmark state
+/// optimistically when an unbookmarked cached artwork is found.
+pub fn emit_card_favorite<V: IllustCardHost>(this: &mut V, illust_id: i64, cx: &mut Context<V>) {
+    let cached = this.find_cached_illust(illust_id);
+    let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
+    if add_if_unbookmarked {
+        this.set_bookmarked_flag(illust_id, true);
+        cx.notify();
+    }
+    cx.emit(NavEvent::OpenBookmarkEditor {
+        illust_id,
+        cached: cached.map(Box::new),
+        add_if_unbookmarked,
+    });
+}
+
+impl<V: IllustCardHost> CardActions<V> {
+    /// Builds standard navigation, optimistic favorite, and edit actions for an [`IllustCardHost`].
+    #[must_use]
+    pub const fn for_host() -> Self {
+        Self {
+            open_illust: |this, illust_id, _, cx| {
+                let context = this.card_context_list(illust_id, cx);
+                cx.emit(NavEvent::OpenPage {
+                    page: Page::IllustDetail(illust_id),
+                    detail_context: context,
+                });
+            },
+            open_artist: |_, artist_id, _, cx| {
+                cx.emit(NavEvent::OpenPage {
+                    page: Page::Artist(artist_id),
+                    detail_context: None,
+                });
+            },
+            favorite: |this, illust_id, _, cx| emit_card_favorite(this, illust_id, cx),
+            edit: |this, illust_id, _, cx| {
+                let cached = this.find_cached_illust(illust_id);
+                cx.emit(NavEvent::OpenBookmarkEditor {
+                    illust_id,
+                    cached: cached.map(Box::new),
+                    add_if_unbookmarked: false,
+                });
+            },
+        }
+    }
+}
 
 /// Normalized display fields for rendering an illustration card from either
 /// local [`IllustCard`] records or remote [`PixivIllust`] payloads.

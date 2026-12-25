@@ -9,20 +9,19 @@ use gpui_kit::component::{
     h_flex,
     input::Input,
     select::Select,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    AnyElement, Context, IntoElement, ObjectFit, ParentElement, Render, SharedString, Styled,
+    StyledImage, Window, div, img, px,
 };
 
 use super::{SearchTab, SearchView};
-use crate::pixiv::{SearchDateRange, TrendingTag};
+use crate::pixiv::SearchDateRange;
 use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
-use crate::ui::components::illust_card::{CardOptions, pixiv_thumb_url};
+use crate::ui::components::illust_card::CardOptions;
 use crate::ui::components::page_status::{render_empty_state, render_paginated_status};
 use crate::ui::components::paginated_grid::{
     GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
@@ -31,7 +30,6 @@ use crate::ui::components::paginated_grid::{
 use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
-use crate::ui::navigation::Page;
 use crate::ui::projection::grid_row_count;
 
 impl SearchView {
@@ -247,148 +245,6 @@ impl SearchView {
                 )
             })
             .into_any_element()
-    }
-
-    fn render_trending_tag_card(
-        ix: usize,
-        trend: &TrendingTag,
-        focused: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let tag = trend.tag.clone();
-        let illust_id = trend.illust.id;
-        let illust_tooltip = if trend.illust.title.trim().is_empty() {
-            "Open illustration".to_owned()
-        } else {
-            format!("Open illustration: {}", trend.illust.title)
-        };
-        let thumb = pixiv_thumb_url(&trend.illust.image_urls).to_owned();
-        let radius = cx.theme().radius;
-        let group_name = SharedString::from(format!("trending-card-{ix}"));
-        let open_illust_btn = Button::new(SharedString::from(format!("trending-open-illust-{ix}")))
-            .ghost()
-            .xsmall()
-            .rounded_full()
-            .bg(cx.theme().background.opacity(0.82))
-            .icon(IconName::Image)
-            .tooltip(illust_tooltip)
-            .accessibility_label("Open illustration")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                cx.emit(NavEvent::OpenPage {
-                    page: Page::IllustDetail(illust_id),
-                    detail_context: this.context_list_for(illust_id),
-                });
-            }));
-
-        div()
-            .id(SharedString::from(format!("trending-tag-{ix}")))
-            .group(group_name.clone())
-            .w(px(148.))
-            .h(px(148.))
-            .relative()
-            .rounded(radius)
-            .overflow_hidden()
-            .bg(cx.theme().muted)
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(NavEvent::OpenSearchTag(tag.clone()));
-            }))
-            .child(
-                img(SharedString::from(thumb))
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_1p5()
-                    .right_1p5()
-                    .opacity(0.0)
-                    .group_hover(group_name, |style| style.opacity(1.0))
-                    .child(open_illust_btn),
-            )
-            .child(
-                v_flex()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .rounded_b(radius)
-                    .px_2()
-                    .py_1p5()
-                    .bg(cx.theme().background.opacity(0.82))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(format!("#{}", trend.tag)),
-                    )
-                    .when_some(trend.translated_name.as_ref(), |col, en| {
-                        col.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(en.clone()),
-                        )
-                    }),
-            )
-            .when(focused, |card| {
-                card.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(radius)
-                        .border_2()
-                        .border_color(cx.theme().primary),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_trending_landing(&self, cx: &Context<Self>) -> AnyElement {
-        let section = v_flex().w_full().gap_3().child(
-            div()
-                .text_base()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child("Trending tags"),
-        );
-
-        if self.state.trending_req.is_loading() && self.state.trending.is_empty() {
-            return section
-                .child(
-                    h_flex()
-                        .w_full()
-                        .py_10()
-                        .justify_center()
-                        .gap_2()
-                        .child(Spinner::new().color(cx.theme().primary))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Loading trending tags…"),
-                        ),
-                )
-                .into_any_element();
-        }
-
-        let mut wrap = h_flex().w_full().flex_wrap().gap_2p5();
-        for (ix, trend) in self.state.trending.iter().enumerate() {
-            let focused = self.focused_index == Some(ix);
-            wrap = wrap.child(Self::render_trending_tag_card(ix, trend, focused, cx));
-        }
-
-        section.child(wrap).into_any_element()
     }
 
     fn render_search_illusts_header(&self, cx: &Context<Self>) -> AnyElement {

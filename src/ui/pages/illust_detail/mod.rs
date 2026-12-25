@@ -20,10 +20,11 @@ use crate::pixiv::{
 };
 use crate::ui::Generation;
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
-use crate::ui::components::illust_card::{CardActions, pixiv_thumb_url};
+use crate::ui::components::illust_card::{
+    CardActions, IllustCardHost, emit_card_favorite, pixiv_thumb_url,
+};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::keyboard::ContentLayout;
-use crate::ui::navigation::Page;
 use crate::ui::projection::sync_list_rows;
 use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::services::AppServices;
@@ -45,6 +46,11 @@ impl ContextIllustItem {
             id: illust.id,
             thumb_url: pixiv_thumb_url(&illust.image_urls).to_owned(),
         }
+    }
+
+    #[must_use]
+    pub fn list_from_remote(illusts: &[PixivIllust]) -> Arc<[Self]> {
+        Arc::from(illusts.iter().map(Self::from_remote).collect::<Vec<_>>())
     }
 }
 
@@ -246,33 +252,26 @@ pub struct IllustDetailView {
 
 impl EventEmitter<NavEvent> for IllustDetailView {}
 
+impl IllustCardHost for IllustDetailView {
+    fn card_context_list(
+        &self,
+        illust_id: i64,
+        _cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        self.related_context_for(illust_id)
+    }
+
+    fn find_cached_illust(&self, illust_id: i64) -> Option<PixivIllust> {
+        Self::find_cached_illust(self, illust_id)
+    }
+
+    fn set_bookmarked_flag(&mut self, illust_id: i64, bookmarked: bool) -> bool {
+        Self::set_bookmarked_flag(self, illust_id, bookmarked)
+    }
+}
+
 impl IllustDetailView {
-    pub(super) const CARD_ACTIONS: CardActions<Self> = CardActions {
-        open_illust: |this, illust_id, _, cx| {
-            let context = this.related_context_for(illust_id);
-            cx.emit(NavEvent::OpenPage {
-                page: Page::IllustDetail(illust_id),
-                detail_context: context,
-            });
-        },
-        open_artist: |_, artist_id, _, cx| {
-            cx.emit(NavEvent::OpenPage {
-                page: Page::Artist(artist_id),
-                detail_context: None,
-            });
-        },
-        favorite: |this, illust_id, _, cx| {
-            this.emit_favorite_click(illust_id, cx);
-        },
-        edit: |this, illust_id, _, cx| {
-            let cached = this.find_cached_illust(illust_id);
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: cached.map(Box::new),
-                add_if_unbookmarked: false,
-            });
-        },
-    };
+    pub(super) const CARD_ACTIONS: CardActions<Self> = CardActions::for_host();
 
     #[must_use]
     pub fn new(services: Entity<AppServices>, cx: &mut Context<Self>) -> Self {
@@ -334,17 +333,7 @@ impl IllustDetailView {
     }
 
     pub(super) fn emit_favorite_click(&mut self, illust_id: i64, cx: &mut Context<Self>) {
-        let cached = self.find_cached_illust(illust_id);
-        let add_if_unbookmarked = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
-        if add_if_unbookmarked {
-            self.set_bookmarked_flag(illust_id, true);
-            cx.notify();
-        }
-        cx.emit(NavEvent::OpenBookmarkEditor {
-            illust_id,
-            cached: cached.map(Box::new),
-            add_if_unbookmarked,
-        });
+        emit_card_favorite(self, illust_id, cx);
     }
 
     pub fn set_context_list(&mut self, list: Arc<[ContextIllustItem]>) {
@@ -363,18 +352,12 @@ impl IllustDetailView {
 
     #[must_use]
     pub fn related_context_for(&self, illust_id: i64) -> Option<Arc<[ContextIllustItem]>> {
-        if self.state.related.items.iter().any(|i| i.id == illust_id) {
-            Some(Arc::from(
-                self.state
-                    .related
-                    .items
-                    .iter()
-                    .map(ContextIllustItem::from_remote)
-                    .collect::<Vec<_>>(),
-            ))
-        } else {
-            None
-        }
+        self.state
+            .related
+            .items
+            .iter()
+            .any(|i| i.id == illust_id)
+            .then(|| ContextIllustItem::list_from_remote(&self.state.related.items))
     }
 
     #[must_use]

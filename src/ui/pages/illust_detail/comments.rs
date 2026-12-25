@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems,
 };
 
-use super::view::{DETAIL_RIGHT_PANEL_PX, format_short_date};
+use super::view::{format_short_date, right_pane_frame};
 use super::{DetailRightPaneMode, IllustDetailView};
 use crate::pixiv::IllustComment;
 use crate::ui::components::avatar::render_user_avatar;
@@ -164,13 +164,7 @@ impl IllustDetailView {
 
     pub(super) fn render_detail_comments_pane(&self, cx: &Context<Self>) -> AnyElement {
         let scroll = self.state.comments.scroll.clone();
-        v_flex()
-            .w(px(DETAIL_RIGHT_PANEL_PX))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(cx.theme().border)
+        right_pane_frame(cx)
             .child(
                 h_flex()
                     .w_full()

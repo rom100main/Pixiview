@@ -27,13 +27,12 @@ use gpui_kit::{
 
 use crate::db::{FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder};
 use crate::ui::central_available_width;
-use crate::ui::components::illust_card::{CardActions, CardData, CardOptions};
+use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, IllustCardHost};
 use crate::ui::components::page_status::{render_empty_state, render_loading_state};
 use crate::ui::components::paginated_grid::{
     GridRowSpec, render_card_data_row, render_header_list,
 };
 use crate::ui::events::{AppEvent, NavEvent};
-use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::{
     GRID_COLUMNS, GRID_GAP_PX, compute_tile_px, grid_row_count, row_slice_range, sync_list_rows,
@@ -79,36 +78,18 @@ pub struct BookmarksView {
 
 impl EventEmitter<NavEvent> for BookmarksView {}
 
+impl IllustCardHost for BookmarksView {
+    fn card_context_list(
+        &self,
+        illust_id: i64,
+        cx: &Context<Self>,
+    ) -> Option<Arc<[ContextIllustItem]>> {
+        self.capture_context(illust_id, cx)
+    }
+}
+
 impl BookmarksView {
-    const CARD_ACTIONS: CardActions<Self> = CardActions {
-        open_illust: |this, illust_id, _, cx| {
-            let context = this.capture_context(illust_id, cx);
-            cx.emit(NavEvent::OpenPage {
-                page: Page::IllustDetail(illust_id),
-                detail_context: context,
-            });
-        },
-        open_artist: |_, artist_id, _, cx| {
-            cx.emit(NavEvent::OpenPage {
-                page: Page::Artist(artist_id),
-                detail_context: None,
-            });
-        },
-        favorite: |_, illust_id, _, cx| {
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: None,
-                add_if_unbookmarked: false,
-            });
-        },
-        edit: |_, illust_id, _, cx| {
-            cx.emit(NavEvent::OpenBookmarkEditor {
-                illust_id,
-                cached: None,
-                add_if_unbookmarked: false,
-            });
-        },
-    };
+    const CARD_ACTIONS: CardActions<Self> = CardActions::for_host();
 
     #[must_use]
     pub fn new(

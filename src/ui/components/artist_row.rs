@@ -6,14 +6,17 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
 };
 
 use super::avatar::render_user_avatar;
 use super::follow_button::render_follow_button;
-use super::illust_card::pixiv_thumb_url;
+use super::illust_card::{IllustCardHost, pixiv_thumb_url};
 use crate::pixiv::{BookmarkRestrict, PixivUser, UserPreview};
+use crate::ui::events::NavEvent;
+use crate::ui::navigation::Page;
+use crate::ui::services::AppServices;
 
 /// View-agnostic click handlers for [`render_artist_row`].
 pub struct ArtistRowActions<V: 'static> {
@@ -29,6 +32,38 @@ impl<V: 'static> Clone for ArtistRowActions<V> {
 }
 
 impl<V: 'static> Copy for ArtistRowActions<V> {}
+
+/// Host interface for views that render [`render_artist_row`] lists alongside [`IllustCardHost`].
+pub trait ArtistRowHost: IllustCardHost {
+    fn services(&self) -> &Entity<AppServices>;
+}
+
+impl<V: ArtistRowHost> ArtistRowActions<V> {
+    /// Builds standard artist-navigation, preview-open, and follow-toggle actions for an [`ArtistRowHost`].
+    #[must_use]
+    pub const fn for_host() -> Self {
+        Self {
+            open_artist: |_, artist_id, _, cx| {
+                cx.emit(NavEvent::OpenPage {
+                    page: Page::Artist(artist_id),
+                    detail_context: None,
+                });
+            },
+            open_illust: |this, illust_id, _, cx| {
+                let context = this.card_context_list(illust_id, cx);
+                cx.emit(NavEvent::OpenPage {
+                    page: Page::IllustDetail(illust_id),
+                    detail_context: context,
+                });
+            },
+            toggle_follow: |this, user, follow, restrict, _, cx| {
+                this.services().update(cx, |services, cx| {
+                    services.toggle_follow_user(&user, follow, restrict, cx);
+                });
+            },
+        }
+    }
+}
 
 const PREVIEW_THUMB_COUNT: usize = 3;
 const ARTIST_AVATAR_PX: f32 = 76.0;

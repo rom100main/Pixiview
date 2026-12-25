@@ -45,6 +45,16 @@ pub(super) fn format_short_date(raw: &str) -> &str {
     raw.get(..10).unwrap_or(raw)
 }
 
+pub(super) fn right_pane_frame(cx: &Context<IllustDetailView>) -> gpui_kit::Div {
+    v_flex()
+        .w(px(DETAIL_RIGHT_PANEL_PX))
+        .h_full()
+        .min_h_0()
+        .flex_shrink_0()
+        .border_l_1()
+        .border_color(cx.theme().border)
+}
+
 impl IllustDetailView {
     fn emit_open_tag(_this: &mut Self, tag: &str, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(NavEvent::OpenSearchTag(tag.to_owned()));
@@ -571,13 +581,7 @@ impl IllustDetailView {
 
     fn render_detail_metadata_pane(&self, cx: &Context<Self>) -> AnyElement {
         let scroll = self.state.related.scroll.clone();
-        v_flex()
-            .w(px(DETAIL_RIGHT_PANEL_PX))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(cx.theme().border)
+        right_pane_frame(cx)
             .child(render_header_list(
                 &scroll,
                 |this, _, cx| this.render_detail_metadata_header(cx),
@@ -608,12 +612,7 @@ impl Render for IllustDetailView {
             DetailRightPaneMode::Comments => self.render_detail_comments_pane(cx),
             DetailRightPaneMode::Metadata => self.state.illust.as_ref().map_or_else(
                 || {
-                    v_flex()
-                        .w(px(DETAIL_RIGHT_PANEL_PX))
-                        .h_full()
-                        .flex_shrink_0()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
+                    right_pane_frame(cx)
                         .items_center()
                         .justify_center()
                         .child(Spinner::new().color(cx.theme().primary))
