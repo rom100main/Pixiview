@@ -4,7 +4,7 @@ mod comments;
 mod lightbox;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -86,13 +86,6 @@ pub enum DetailRightPaneMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LikeStatus {
-    #[default]
-    Idle,
-    Sending,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SaveStatus {
     #[default]
     Idle,
@@ -111,9 +104,8 @@ pub struct IllustDetailState {
     pub related: PaginatedList<PixivIllust>,
     pub right_mode: DetailRightPaneMode,
     pub liked_ids: HashSet<i64>,
-    pub like_status: LikeStatus,
     pub save_status: SaveStatus,
-    pub like_task: Option<Task<()>>,
+    pub like_tasks: HashMap<i64, Task<()>>,
     pub save_task: Option<Task<()>>,
     pub images_scroll: ListState,
     pub synced_image_count: usize,
@@ -134,9 +126,8 @@ impl Default for IllustDetailState {
             related: PaginatedList::vertical_list(1, 360.0),
             right_mode: DetailRightPaneMode::Metadata,
             liked_ids: HashSet::new(),
-            like_status: LikeStatus::Idle,
             save_status: SaveStatus::Idle,
-            like_task: None,
+            like_tasks: HashMap::new(),
             save_task: None,
             images_scroll: ListState::new(0, ListAlignment::Top, px(500.)),
             synced_image_count: 0,
@@ -197,7 +188,8 @@ impl IllustDetailState {
         self.detail_req.clear();
         self.comments.clear();
         self.related.clear();
-        self.like_task = None;
+        self.liked_ids.clear();
+        self.like_tasks.clear();
         self.save_task = None;
         self.illust_id = None;
         self.illust = None;
@@ -205,7 +197,6 @@ impl IllustDetailState {
         self.context_list = Arc::from([]);
         self.neighbors = IllustNeighbors::default();
         self.right_mode = DetailRightPaneMode::Metadata;
-        self.like_status = LikeStatus::Idle;
         self.save_status = SaveStatus::Idle;
         self.lightbox.close();
         sync_list_rows(
@@ -220,6 +211,21 @@ impl IllustDetailState {
     pub fn append_comments(&mut self, page: CommentsPage, load_more: bool) {
         self.comments
             .apply_page(page.comments, page.next_url, !load_more, |c| c.id);
+    }
+
+    pub fn begin_optimistic_like(&mut self, illust_id: i64) -> bool {
+        if !self.liked_ids.insert(illust_id) {
+            return false;
+        }
+        self.detail_req.error = None;
+        true
+    }
+
+    pub fn rollback_optimistic_like(&mut self, illust_id: i64, error: String) {
+        self.liked_ids.remove(&illust_id);
+        if self.illust_id == Some(illust_id) {
+            self.detail_req.error = Some(error);
+        }
     }
 
     pub fn append_related(&mut self, page: BookmarkPage, load_more: bool) {
@@ -635,13 +641,12 @@ impl IllustDetailView {
         }));
     }
 
+    /// Optimistically marks the current illustration as liked and rolls back if the request fails.
     pub fn like_current(&mut self, cx: &mut Context<Self>) {
         let Some(illust_id) = self.state.illust_id else {
             return;
         };
-        if self.state.like_status == LikeStatus::Sending
-            || self.state.liked_ids.contains(&illust_id)
-        {
+        if self.state.liked_ids.contains(&illust_id) {
             return;
         }
         let (cookie, client) = {
@@ -654,26 +659,24 @@ impl IllustDetailView {
             };
             (cookie, services.client.clone())
         };
-        self.state.like_status = LikeStatus::Sending;
-        self.state.detail_req.error = None;
+        if !self.state.begin_optimistic_like(illust_id) {
+            return;
+        }
         cx.notify();
 
-        self.state.like_task = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = client.like_illust(&cookie, illust_id).await;
             let _ = this.update(cx, |this, cx| {
-                this.state.like_status = LikeStatus::Idle;
-                match result {
-                    Ok(()) => {
-                        this.state.liked_ids.insert(illust_id);
-                    }
-                    Err(error) => {
-                        eprintln!("[pixiview][like] illust={illust_id} failed: {error}");
-                        this.state.detail_req.error = Some(error.to_string());
-                    }
+                this.state.like_tasks.remove(&illust_id);
+                if let Err(error) = result {
+                    eprintln!("[pixiview][like] illust={illust_id} failed: {error}");
+                    this.state
+                        .rollback_optimistic_like(illust_id, error.to_string());
+                    cx.notify();
                 }
-                cx.notify();
             });
-        }));
+        });
+        self.state.like_tasks.insert(illust_id, task);
     }
 
     pub fn save_current(&mut self, cx: &mut Context<Self>) {
@@ -841,5 +844,28 @@ mod tests {
         assert_eq!(state.right_mode, DetailRightPaneMode::Metadata);
         assert_eq!(state.illust_id, Some(42));
         assert_eq!(state.comments.items.len(), 1);
+    }
+
+    #[test]
+    fn optimistic_like_inserts_immediately_and_rolls_back_on_error() {
+        let mut state = IllustDetailState {
+            illust_id: Some(42),
+            ..IllustDetailState::default()
+        };
+        assert!(state.begin_optimistic_like(42));
+        assert!(state.liked_ids.contains(&42));
+        assert!(!state.begin_optimistic_like(42));
+
+        state.rollback_optimistic_like(42, "network error".to_owned());
+        assert!(!state.liked_ids.contains(&42));
+        assert_eq!(state.detail_req.error.as_deref(), Some("network error"));
+
+        // Rollback after navigating to another artwork clears liked state without overwriting its error.
+        assert!(state.begin_optimistic_like(42));
+        state.illust_id = Some(99);
+        state.detail_req.error = None;
+        state.rollback_optimistic_like(42, "late failure".to_owned());
+        assert!(!state.liked_ids.contains(&42));
+        assert_eq!(state.detail_req.error, None);
     }
 }

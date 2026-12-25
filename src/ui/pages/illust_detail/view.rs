@@ -20,7 +20,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{ContextIllustItem, DetailRightPaneMode, IllustDetailView, LikeStatus, SaveStatus};
+use super::{ContextIllustItem, DetailRightPaneMode, IllustDetailView, SaveStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::central_available_width;
 use crate::ui::components::html_text::clean_pixiv_html;
@@ -196,16 +196,9 @@ impl IllustDetailView {
             .session()
             .is_some_and(|s| s.php_session_id.is_some());
         let is_liked = self.state.liked_ids.contains(&illust_id);
-        let like_busy = self.state.like_status == LikeStatus::Sending;
         let is_bookmarked = illust.is_bookmarked;
 
-        let like_label = if is_liked {
-            "Liked"
-        } else if like_busy {
-            "Liking…"
-        } else {
-            "Like"
-        };
+        let like_label = if is_liked { "Liked" } else { "Like" };
         let like_btn = Button::new("detail-like-btn")
             .outline()
             .small()
@@ -215,7 +208,7 @@ impl IllustDetailView {
                 IconName::ThumbsUp
             })
             .label(like_label)
-            .disabled(!has_cookie || like_busy)
+            .disabled(!has_cookie)
             .tooltip(if is_liked {
                 "Liked"
             } else if has_cookie {
