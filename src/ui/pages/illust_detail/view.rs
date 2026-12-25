@@ -26,6 +26,7 @@ use crate::ui::components::avatar::render_user_avatar;
 use crate::ui::components::badges::{
     render_ai_badge, render_overlay_pill, render_x_restrict_badge,
 };
+use crate::ui::components::follow_button::render_follow_button;
 use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
@@ -298,36 +299,23 @@ impl IllustDetailView {
             .services
             .read(cx)
             .is_artist_followed(artist_id, user.is_followed);
-        let follow_name = user.name.clone();
-        let follow_account = user.account.clone();
-        let follow_avatar = user.profile_image_urls.medium.clone();
+        let follow_user = user.clone();
 
-        let follow_btn = Button::new("detail-follow-artist")
-            .small()
-            .icon(if is_followed {
-                IconName::UserCheck
-            } else {
-                IconName::UserPlus
-            })
-            .label(if is_followed { "Following" } else { "Follow" })
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let follow_btn = render_follow_button(
+            "detail-follow-artist",
+            is_followed,
+            move |this, _, cx| {
                 this.services.update(cx, |services, cx| {
-                    services.toggle_follow_artist(
-                        artist_id,
-                        follow_name.clone(),
-                        follow_account.clone(),
-                        follow_avatar.clone(),
+                    services.toggle_follow_user(
+                        &follow_user,
                         !is_followed,
                         BookmarkRestrict::Public,
                         cx,
                     );
                 });
-            }));
-        let follow_btn = if is_followed {
-            follow_btn.outline()
-        } else {
-            follow_btn.primary()
-        };
+            },
+            cx,
+        );
 
         h_flex()
             .w_full()

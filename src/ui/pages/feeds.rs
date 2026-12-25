@@ -6,7 +6,7 @@ use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::Button,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     scroll::Scrollbar,
@@ -22,11 +22,12 @@ use gpui_kit::{
 use crate::pixiv::{FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::central_available_width;
 use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, render_illust_card};
-use crate::ui::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
+use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
+use crate::ui::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
 use crate::ui::services::AppServices;
 
 /// Standalone GPUI entity managing Home, Rankings, and Following feeds.
@@ -332,33 +333,29 @@ impl FeedsView {
         } else {
             RankingMode::GENERAL
         };
-        let mut tabs = h_flex().w_full().flex_wrap().items_center().gap_1p5();
-        for &mode in modes {
-            let selected = self.feeds.ranking_mode == mode;
-            let btn = Button::new(SharedString::from(format!(
-                "rank-tab-{}",
-                mode.as_api_str()
-            )))
-            .small()
-            .label(mode.label())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_ranking_mode(mode, cx);
-            }));
-            tabs = tabs.child(if selected { btn.primary() } else { btn.ghost() });
-        }
+        let tabs = render_pill_tabs(
+            modes.iter().map(|&mode| {
+                PillTab::new(
+                    format!("rank-tab-{}", mode.as_api_str()),
+                    mode,
+                    mode.label(),
+                    self.feeds.ranking_mode == mode,
+                )
+            }),
+            true,
+            |this, mode, _, cx| this.select_ranking_mode(mode, cx),
+            cx,
+        );
 
-        let general_btn = Button::new("rank-scope-general")
-            .small()
-            .label("All-ages")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.select_ranking_r18(false, cx);
-            }));
-        let r18_btn = Button::new("rank-scope-r18")
-            .small()
-            .label("R-18")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.select_ranking_r18(true, cx);
-            }));
+        let scope_tabs = render_pill_tabs(
+            [
+                PillTab::new("rank-scope-general", false, "All-ages", !is_r18),
+                PillTab::new("rank-scope-r18", true, "R-18", is_r18),
+            ],
+            false,
+            |this, r18, _, cx| this.select_ranking_r18(r18, cx),
+            cx,
+        );
 
         v_flex()
             .w_full()
@@ -379,20 +376,7 @@ impl FeedsView {
                                     .text_color(cx.theme().foreground)
                                     .child("Rankings"),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(if is_r18 {
-                                        general_btn.ghost()
-                                    } else {
-                                        general_btn.primary()
-                                    })
-                                    .child(if is_r18 {
-                                        r18_btn.primary()
-                                    } else {
-                                        r18_btn.ghost()
-                                    }),
-                            ),
+                            .child(scope_tabs),
                     )
                     .child(refresh_btn),
             )
@@ -401,20 +385,19 @@ impl FeedsView {
     }
 
     fn render_follow_feed_header(&self, refresh_btn: Button, cx: &Context<Self>) -> AnyElement {
-        let mut scopes = h_flex().items_center().gap_1();
-        for &restrict in FollowRestrict::ALL {
-            let selected = self.feeds.feed_restrict == restrict;
-            let btn = Button::new(SharedString::from(format!(
-                "feed-restrict-{}",
-                restrict.as_api_str()
-            )))
-            .small()
-            .label(restrict.label())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_feed_restrict(restrict, cx);
-            }));
-            scopes = scopes.child(if selected { btn.primary() } else { btn.ghost() });
-        }
+        let scopes = render_pill_tabs(
+            FollowRestrict::ALL.iter().map(|&restrict| {
+                PillTab::new(
+                    format!("feed-restrict-{}", restrict.as_api_str()),
+                    restrict,
+                    restrict.label(),
+                    self.feeds.feed_restrict == restrict,
+                )
+            }),
+            false,
+            |this, restrict, _, cx| this.select_feed_restrict(restrict, cx),
+            cx,
+        );
 
         h_flex()
             .w_full()

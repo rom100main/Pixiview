@@ -8,7 +8,7 @@ use gpui_kit::{AnyWindowHandle, Context, EventEmitter, Task};
 
 use crate::auth::{StoredSession, save_session};
 use crate::db::{BookmarkIndex, BookmarkStore, FollowedArtistRow, UpsertFollowedArtist};
-use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, run_on_tokio};
+use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, PixivUser, run_on_tokio};
 use crate::ui::Generation;
 use crate::ui::auth::AuthState;
 use crate::ui::remote_feed::fetch_with_session_refresh;
@@ -108,6 +108,25 @@ impl AppServices {
                 .followed_artists
                 .iter()
                 .any(|artist| artist.user_id == user_id)
+    }
+
+    /// Convenience wrapper over [`Self::toggle_follow_artist`] accepting a [`PixivUser`].
+    pub fn toggle_follow_user(
+        &mut self,
+        user: &PixivUser,
+        follow: bool,
+        restrict: BookmarkRestrict,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_follow_artist(
+            user.id,
+            user.name.clone(),
+            user.account.clone(),
+            user.profile_image_urls.medium.clone(),
+            follow,
+            restrict,
+            cx,
+        );
     }
 
     /// Follows or unfollows an artist optimistically, writing through to Turso and broadcasting

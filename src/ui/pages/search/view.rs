@@ -27,6 +27,7 @@ use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::illust_card::{
     CardData, CardOptions, pixiv_thumb_url, render_illust_card,
 };
+use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
@@ -38,38 +39,29 @@ impl SearchView {
     }
 
     fn render_search_tabs(&self, cx: &Context<Self>) -> AnyElement {
-        let illust_active = self.state.tab == SearchTab::Illustrations;
-        let users_active = self.state.tab == SearchTab::Users;
-
-        let illust_btn = Button::new("search-tab-illusts")
-            .small()
-            .icon(IconName::Image)
-            .label("Illustrations")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_tab(SearchTab::Illustrations, cx);
-            }));
-        let users_btn = Button::new("search-tab-users")
-            .small()
-            .icon(IconName::UserRound)
-            .label("Users")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_tab(SearchTab::Users, cx);
-            }));
-
         h_flex()
             .w_full()
-            .items_center()
-            .gap_2()
-            .child(if illust_active {
-                illust_btn.primary()
-            } else {
-                illust_btn.ghost()
-            })
-            .child(if users_active {
-                users_btn.primary()
-            } else {
-                users_btn.ghost()
-            })
+            .child(render_pill_tabs(
+                [
+                    PillTab::new(
+                        "search-tab-illusts",
+                        SearchTab::Illustrations,
+                        "Illustrations",
+                        self.state.tab == SearchTab::Illustrations,
+                    )
+                    .icon(IconName::Image),
+                    PillTab::new(
+                        "search-tab-users",
+                        SearchTab::Users,
+                        "Users",
+                        self.state.tab == SearchTab::Users,
+                    )
+                    .icon(IconName::UserRound),
+                ],
+                false,
+                |this, tab, _, cx| this.set_tab(tab, cx),
+                cx,
+            ))
             .into_any_element()
     }
 

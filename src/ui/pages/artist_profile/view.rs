@@ -4,9 +4,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    ActiveTheme,
     alert::Alert,
-    button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     scroll::Scrollbar,
@@ -26,8 +25,10 @@ use crate::pixiv::{SocialLink, UserDetail, extract_artist_social_links, social_u
 use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::avatar::render_user_avatar;
+use crate::ui::components::follow_button::render_follow_controls;
 use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::pill_tabs::{PillTab, render_pill_tab, render_pill_tabs};
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
 const ARTIST_BANNER_HEIGHT_PX: f32 = 164.0;
@@ -115,60 +116,11 @@ impl ArtistProfileView {
     }
 
     fn render_artist_follow_controls(&self, cx: &Context<Self>) -> AnyElement {
-        let state = self.state.follow_state;
-        let follow_btn = Button::new("artist-follow-public")
-            .small()
-            .icon(if state.is_followed() {
-                IconName::UserCheck
-            } else {
-                IconName::UserPlus
-            })
-            .label(if state.is_followed() {
-                "Following"
-            } else {
-                "Follow"
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.click_follow(false, cx);
-            }));
-        let follow_btn = if state.is_followed() {
-            follow_btn.outline()
-        } else {
-            follow_btn.primary()
-        };
-
-        let (vis_icon, vis_label, vis_tooltip) = match state {
-            crate::pixiv::FollowState::Private => (
-                IconName::Lock,
-                "Private",
-                "Private follow (click to switch to Public)",
-            ),
-            crate::pixiv::FollowState::Public => (
-                IconName::LockOpen,
-                "Public",
-                "Public follow (click to switch to Private)",
-            ),
-            crate::pixiv::FollowState::NotFollowed => {
-                (IconName::Lock, "Private", "Follow privately")
-            }
-        };
-        let private_btn = Button::new("artist-follow-private")
-            .small()
-            .outline()
-            .icon(vis_icon)
-            .label(vis_label)
-            .tooltip(vis_tooltip)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.click_follow(true, cx);
-            }));
-
-        h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .child(follow_btn)
-            .child(private_btn)
-            .into_any_element()
+        render_follow_controls(
+            self.state.follow_state,
+            |this, clicked_private, _, cx| this.click_follow(clicked_private, cx),
+            cx,
+        )
     }
 
     fn render_artist_identity_row(&self, detail: &UserDetail, cx: &Context<Self>) -> AnyElement {
@@ -289,31 +241,30 @@ impl ArtistProfileView {
     }
 
     fn render_artist_tabs(&self, cx: &Context<Self>) -> AnyElement {
-        let mut left_group = h_flex().items_center().gap_1p5();
-        for &(tab, label) in ArtistTab::LEFT_TABS {
-            let active = self.state.tab == tab;
-            let btn = Button::new(SharedString::from(format!("artist-tab-{label}")))
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_tab(tab, cx);
-                }));
-            left_group = left_group.child(if active { btn.primary() } else { btn.ghost() });
-        }
-
-        let similar_active = self.state.tab == ArtistTab::Similar;
-        let similar_btn = Button::new("artist-tab-similar")
-            .small()
-            .icon(IconName::UserRound)
-            .label("Similar artist")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_tab(ArtistTab::Similar, cx);
-            }));
-        let similar_btn = if similar_active {
-            similar_btn.primary()
-        } else {
-            similar_btn.ghost()
-        };
+        let left_group = render_pill_tabs(
+            ArtistTab::LEFT_TABS.iter().map(|&(tab, label)| {
+                PillTab::new(
+                    format!("artist-tab-{label}"),
+                    tab,
+                    label,
+                    self.state.tab == tab,
+                )
+            }),
+            false,
+            |this, tab, _, cx| this.set_tab(tab, cx),
+            cx,
+        );
+        let similar_btn = render_pill_tab(
+            PillTab::new(
+                "artist-tab-similar",
+                ArtistTab::Similar,
+                "Similar artist",
+                self.state.tab == ArtistTab::Similar,
+            )
+            .icon(IconName::UserRound),
+            |this, tab, _, cx| this.set_tab(tab, cx),
+            cx,
+        );
 
         h_flex()
             .w_full()

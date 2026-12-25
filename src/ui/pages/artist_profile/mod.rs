@@ -176,15 +176,7 @@ impl ArtistProfileView {
         },
         toggle_follow: |this, user, follow, restrict, _, cx| {
             this.services.update(cx, |services, cx| {
-                services.toggle_follow_artist(
-                    user.id,
-                    user.name,
-                    user.account,
-                    user.profile_image_urls.medium,
-                    follow,
-                    restrict,
-                    cx,
-                );
+                services.toggle_follow_user(&user, follow, restrict, cx);
             });
         },
     };

@@ -3,11 +3,7 @@
 //! `[ profile image ] [ Name / @account / Follow ] [ Image 1 ] [ Image 2 ] [ Image 3 ]`
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
-use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable,
-    button::{Button, ButtonVariants},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
@@ -15,6 +11,7 @@ use gpui_kit::{
 };
 
 use super::avatar::render_user_avatar;
+use super::follow_button::render_follow_button;
 use super::illust_card::pixiv_thumb_url;
 use crate::pixiv::{BookmarkRestrict, PixivUser, UserPreview};
 
@@ -80,15 +77,10 @@ fn render_artist_info_column<V: 'static>(
     let artist_name = preview.user.name.clone();
     let follow_user = preview.user.clone();
 
-    let follow_btn = Button::new(SharedString::from(format!("{id_prefix}-follow-{user_id}")))
-        .small()
-        .icon(if is_followed {
-            IconName::UserCheck
-        } else {
-            IconName::UserPlus
-        })
-        .label(if is_followed { "Following" } else { "Follow" })
-        .on_click(cx.listener(move |this, _, window, cx| {
+    let follow_btn = render_follow_button(
+        format!("{id_prefix}-follow-{user_id}"),
+        is_followed,
+        move |this, window, cx| {
             (actions.toggle_follow)(
                 this,
                 follow_user.clone(),
@@ -97,12 +89,9 @@ fn render_artist_info_column<V: 'static>(
                 window,
                 cx,
             );
-        }));
-    let follow_btn = if is_followed {
-        follow_btn.outline()
-    } else {
-        follow_btn.primary()
-    };
+        },
+        cx,
+    );
 
     v_flex()
         .flex_1()

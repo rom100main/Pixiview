@@ -1,9 +1,11 @@
-//! Shared reusable UI components (avatars, badges, cards, artist rows, HTML links, tag chips).
+//! Shared reusable UI components (avatars, badges, follow controls, tabs, cards, artist rows, HTML links, tag chips).
 pub mod artist_row;
 pub mod avatar;
 pub mod badges;
+pub mod follow_button;
 pub mod html_text;
 pub mod illust_card;
+pub mod pill_tabs;
 pub mod tag_chip;
 
 use gpui_kit::component::ActiveTheme;
