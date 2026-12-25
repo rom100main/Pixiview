@@ -11,7 +11,7 @@ use crate::db::{BookmarkIndex, BookmarkStore, FollowedArtistRow, UpsertFollowedA
 use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, run_on_tokio};
 use crate::ui::Generation;
 use crate::ui::auth::AuthState;
-use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::events::AppEvent;
 use crate::ui::sync::SyncState;
 

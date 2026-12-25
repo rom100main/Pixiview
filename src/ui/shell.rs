@@ -9,7 +9,6 @@ use gpui_kit::base::{Disableable, Selectable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, TitleBar,
     alert::Alert,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     h_flex,
     input::Input,
@@ -20,10 +19,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, px, rems, transparent_black, uniform_list,
+    Styled, Window, div, px, rems, uniform_list,
 };
 
 use super::autocomplete::AUTOCOMPLETE_MAX_VISIBLE;
+use super::components::avatar::render_user_avatar;
+use super::components::focus_row_frame;
+use super::components::tag_chip::clean_tag_translation;
 use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
@@ -43,16 +45,11 @@ impl WorkspaceView {
         if let Some(session) = self.services.read(cx).session() {
             let user = &session.user;
             account = account
-                .child(
-                    Avatar::new()
-                        .size(rems(1.65))
-                        .flex_shrink_0()
-                        .name(user.name.clone())
-                        .placeholder(IconName::UserRound)
-                        .when_some(user.avatar_url.as_deref(), |avatar, url| {
-                            avatar.src(SharedString::from(url.to_owned()))
-                        }),
-                )
+                .child(render_user_avatar(
+                    &user.name,
+                    user.avatar_url.as_deref(),
+                    rems(1.65),
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -168,45 +165,27 @@ impl WorkspaceView {
         div()
             .pb_1()
             .child(
-                div()
-                    .w_full()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(if focused {
-                        cx.theme().primary
-                    } else {
-                        transparent_black()
-                    })
-                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.14)))
-                    .child(
-                        Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .selected(active)
-                            .accessibility_label(artist.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.navigate_to(Page::Artist(artist_id), cx);
-                            }))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Avatar::new()
-                                            .size(rems(1.3))
-                                            .flex_shrink_0()
-                                            .name(artist.name.clone())
-                                            .placeholder(IconName::UserRound)
-                                            .when_some(
-                                                artist.profile_image_url.as_deref(),
-                                                |avatar, url| {
-                                                    avatar.src(SharedString::from(url.to_owned()))
-                                                },
-                                            ),
-                                    )
+                focus_row_frame(focused, cx).child(
+                    Button::new(SharedString::from(format!("follow-artist-{artist_id}")))
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .selected(active)
+                        .accessibility_label(artist.name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate_to(Page::Artist(artist_id), cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(render_user_avatar(
+                                    &artist.name,
+                                    artist.profile_image_url.as_deref(),
+                                    rems(1.3),
+                                ))
                                     .child(
                                         div()
                                             .flex_1()
@@ -249,18 +228,8 @@ impl WorkspaceView {
             let active = self.nav.page == *page;
             let focused = self.keyboard.is_focused(KeyboardRegion::Sidebar, nav_ix);
             side = side.child(
-                div()
-                    .w_full()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(if focused {
-                        cx.theme().primary
-                    } else {
-                        transparent_black()
-                    })
-                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.14)))
-                    .child(
-                        Button::new(SharedString::from(format!("nav-{label}")))
+                focus_row_frame(focused, cx).child(
+                    Button::new(SharedString::from(format!("nav-{label}")))
                             .ghost()
                             .w_full()
                             .justify_start()
@@ -429,16 +398,7 @@ impl WorkspaceView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let display_name = name.clone();
-        div()
-            .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(if is_selected {
-                cx.theme().primary
-            } else {
-                transparent_black()
-            })
-            .when(is_selected, |row| row.bg(cx.theme().primary.opacity(0.14)))
+        focus_row_frame(is_selected, cx)
             .child(
                 Button::new(SharedString::from(format!("ac-tag-{ix}")))
                     .ghost()
@@ -532,10 +492,7 @@ impl WorkspaceView {
         {
             let name = tag.name.clone();
             let is_selected = self.autocomplete.index == Some(ix);
-            let translated = tag
-                .translated_name
-                .as_deref()
-                .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(&name))
+            let translated = clean_tag_translation(&name, tag.translated_name.as_deref())
                 .map(ToOwned::to_owned);
             list_box = list_box.child(Self::render_autocomplete_row(
                 ix,

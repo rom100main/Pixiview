@@ -6,14 +6,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::ScrollableMask;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     h_flex,
     input::Input,
     scroll::Scrollbar,
     v_flex,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Axis, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, rems, uniform_list,
@@ -21,6 +19,7 @@ use gpui_kit::{
 
 use super::{BookmarksView, CHIP_ROW_HEIGHT_PX, truncate_chip_label};
 use crate::db::{IndexedArtistEntry, IndexedArtistMeta, TagFilterState};
+use crate::ui::components::avatar::render_user_avatar;
 
 const MAX_ARTIST_CHIP_CHARS: usize = 24;
 
@@ -151,25 +150,18 @@ impl BookmarksView {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
-                    .child(
-                        Avatar::new()
-                            .size(rems(1.35))
-                            .flex_shrink_0()
-                            .name(display_name.clone())
-                            .placeholder(IconName::UserRound)
-                            .when_some(meta.profile_image_url.as_ref(), |avatar, url| {
-                                avatar.src(SharedString::from(url.clone()))
-                            }),
-                    )
+                    .child(render_user_avatar(
+                        &display_name,
+                        meta.profile_image_url.as_deref(),
+                        rems(1.35),
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_sm()
                             .text_color(cx.theme().foreground)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(display_name),
                     ),
             )

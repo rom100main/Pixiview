@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::pixiv::{FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::central_available_width;
 use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, render_illust_card};
-use crate::ui::components::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
+use crate::ui::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;

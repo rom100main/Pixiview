@@ -20,12 +20,12 @@ use crate::pixiv::{
 };
 use crate::ui::Generation;
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
-use crate::ui::components::illust_card::CardActions;
-use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::components::illust_card::{CardActions, pixiv_thumb_url};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::keyboard::ContentLayout;
 use crate::ui::navigation::Page;
 use crate::ui::projection::sync_list_rows;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::services::AppServices;
 
 const DETAIL_RELATED_COLUMNS: usize = 2;
@@ -41,14 +41,9 @@ pub struct ContextIllustItem {
 impl ContextIllustItem {
     #[must_use]
     pub fn from_remote(illust: &PixivIllust) -> Self {
-        let thumb_url = if illust.image_urls.square_medium.is_empty() {
-            illust.image_urls.medium.clone()
-        } else {
-            illust.image_urls.square_medium.clone()
-        };
         Self {
             id: illust.id,
-            thumb_url,
+            thumb_url: pixiv_thumb_url(&illust.image_urls).to_owned(),
         }
     }
 }

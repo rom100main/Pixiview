@@ -1,7 +1,7 @@
 //! Fullscreen illustration lightbox overlay with keyboard/arrow page navigation
 //! and `Cmd`/`Ctrl` `+`/`-`/`0` zoom controls.
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable, StyledExt};
+use gpui_kit::base::Disableable;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use super::IllustDetailView;
+use crate::ui::components::badges::render_overlay_pill;
 use crate::ui::events::NavEvent;
 
 pub const LIGHTBOX_ZOOM_MIN_PCT: u16 = 50;
@@ -409,16 +410,11 @@ impl LightboxOverlayView {
             .items_center()
             .justify_between()
             .child(div().when(total > 1, |slot| {
-                slot.px_2p5()
-                    .py_1()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background.opacity(0.88))
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(format!("{} / {total}", index.saturating_add(1)))
+                slot.child(render_overlay_pill(
+                    format!("{} / {total}", index.saturating_add(1)),
+                    true,
+                    cx,
+                ))
             }))
             .child(controls)
             .into_any_element()

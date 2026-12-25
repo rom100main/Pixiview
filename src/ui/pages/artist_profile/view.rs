@@ -6,7 +6,6 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
@@ -26,7 +25,8 @@ use super::{ArtistProfileView, ArtistTab};
 use crate::pixiv::{SocialLink, UserDetail, extract_artist_social_links, social_url_dedup_key};
 use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
-use crate::ui::components::html_text::clean_pixiv_html;
+use crate::ui::components::avatar::render_user_avatar;
+use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
 
@@ -183,17 +183,11 @@ impl ArtistProfileView {
                     .min_w_0()
                     .items_center()
                     .gap_3()
-                    .child(
-                        Avatar::new()
-                            .size(rems(3.5))
-                            .flex_shrink_0()
-                            .name(detail.user.name.clone())
-                            .placeholder(IconName::UserRound)
-                            .when_some(
-                                detail.user.profile_image_urls.medium.as_deref(),
-                                |a, url| a.src(SharedString::from(url.to_owned())),
-                            ),
-                    )
+                    .child(render_user_avatar(
+                        &detail.user.name,
+                        detail.user.profile_image_urls.medium.as_deref(),
+                        rems(3.5),
+                    ))
                     .child(
                         v_flex()
                             .flex_1()
@@ -204,9 +198,7 @@ impl ArtistProfileView {
                                     .text_lg()
                                     .font_semibold()
                                     .text_color(cx.theme().foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .child(detail.user.name.clone()),
                             )
                             .when(!detail.user.account.is_empty(), |col| {
@@ -270,21 +262,14 @@ impl ArtistProfileView {
 
         let bio = clean_pixiv_html(&detail.user.comment);
         let socials = self.collect_artist_social_links(detail, &bio.links);
-        let mut links_row = h_flex().w_full().flex_wrap().items_center().gap_1p5();
-        for (ix, link) in socials.iter().enumerate() {
-            let target = link.url.clone();
-            links_row = links_row.child(
-                Button::new(SharedString::from(format!("artist-social-{ix}")))
-                    .outline()
-                    .xsmall()
-                    .icon(IconName::ExternalLink)
-                    .label(link.label.clone())
-                    .tooltip(link.url.clone())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.open_url(&target);
-                    })),
-            );
-        }
+        let links_row = render_external_links_row(
+            "artist-social",
+            socials
+                .iter()
+                .map(|link| (link.label.as_str(), link.url.as_str())),
+            true,
+            cx,
+        );
 
         v_flex()
             .w_full()

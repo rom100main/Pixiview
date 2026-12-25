@@ -16,7 +16,7 @@ use crate::pixiv::{
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
 use crate::ui::components::artist_row::ArtistRowActions;
 use crate::ui::components::illust_card::CardActions;
-use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::keyboard::ContentLayout;
 use crate::ui::navigation::Page;

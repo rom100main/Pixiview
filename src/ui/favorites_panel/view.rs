@@ -6,7 +6,6 @@ use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
@@ -18,13 +17,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
-    transparent_black, uniform_list,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    uniform_list,
 };
 
 use super::{BookmarkEditorEvent, BookmarkEditorView, EditorTagRow, MAX_BOOKMARK_TAGS};
 use crate::pixiv::PixivIllust;
 use crate::ui::RIGHT_SIDEBAR_PX;
+use crate::ui::components::avatar::render_artist_chip;
+use crate::ui::components::focus_row_frame;
+use crate::ui::components::illust_card::pixiv_thumb_url;
 
 const EDITOR_ROW_HEIGHT_PX: f32 = 30.0;
 
@@ -70,62 +72,56 @@ impl BookmarkEditorView {
             .pr_3()
             .py_0p5()
             .child(
-                h_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_1p5()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(if focused {
-                        cx.theme().primary
-                    } else {
-                        transparent_black()
-                    })
-                    .when(focused, |row| row.bg(cx.theme().primary.opacity(0.16)))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap_1p5()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(name.to_owned()),
-                            )
-                            .when_some(translated_name, |r, en| {
-                                r.child(
+                focus_row_frame(focused, cx).h_full().child(
+                    h_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_1p5()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .overflow_hidden()
+                                .child(
                                     div()
-                                        .flex_1()
                                         .min_w_0()
                                         .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
+                                        .text_color(cx.theme().foreground)
                                         .truncate()
-                                        .child(en.to_owned()),
+                                        .child(name.to_owned()),
                                 )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .when_some(count, |r, c| {
-                                r.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(c.to_string()),
-                                )
-                            })
-                            .child(btn),
-                    ),
+                                .when_some(translated_name, |r, en| {
+                                    r.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(en.to_owned()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1()
+                                .when_some(count, |r, c| {
+                                    r.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(c.to_string()),
+                                    )
+                                })
+                                .child(btn),
+                        ),
+                ),
             )
             .into_any_element()
     }
@@ -183,48 +179,21 @@ impl BookmarkEditorView {
     }
 
     fn render_editor_artist_chip(illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
-        let artist_id = illust.user.id;
-        h_flex()
-            .id("editor-artist")
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _, _, cx| {
+        render_artist_chip(
+            SharedString::from("editor-artist"),
+            illust.user.id,
+            &illust.user.name,
+            illust.user.profile_image_urls.medium.as_deref(),
+            |_, artist_id, _, cx| {
                 cx.emit(BookmarkEditorEvent::OpenArtist(artist_id));
-            }))
-            .child(
-                Avatar::new()
-                    .size(rems(1.1))
-                    .flex_shrink_0()
-                    .name(illust.user.name.clone())
-                    .placeholder(IconName::UserRound)
-                    .when_some(
-                        illust.user.profile_image_urls.medium.as_deref(),
-                        |avatar, url| avatar.src(SharedString::from(url.to_owned())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(illust.user.name.clone()),
-            )
-            .into_any_element()
+            },
+            cx,
+        )
     }
 
     fn render_editor_illust_header(&self, illust: &PixivIllust, cx: &Context<Self>) -> AnyElement {
         let illust_id = illust.id;
-        let thumb = if illust.image_urls.square_medium.is_empty() {
-            illust.image_urls.medium.clone()
-        } else {
-            illust.image_urls.square_medium.clone()
-        };
+        let thumb = pixiv_thumb_url(&illust.image_urls).to_owned();
         let is_private = self.state.restrict.is_private();
 
         let vis_btn = Button::new("editor-toggle-visibility")

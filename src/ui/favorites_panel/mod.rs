@@ -15,7 +15,7 @@ use self::tags::{auto_bookmark_restrict, build_editor_tag_rows, select_auto_book
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
 use crate::ui::async_state::AsyncSlot;
-use crate::ui::components::remote_feed::fetch_with_session_refresh;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::events::AppEvent;
 use crate::ui::services::AppServices;
 

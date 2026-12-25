@@ -26,10 +26,8 @@ pub use search::{
 };
 pub use types::{
     AccessToken, ApiError, AuthSession, BookmarkPage, BookmarkRestrict, PhpSessionId, PixivAccount,
-    PixivIllust, PixivTag, PixivUser, RefreshToken, UserPreview, UserPreviewsPage,
+    PixivIllust, PixivImageUrls, PixivTag, PixivUser, RefreshToken, UserPreview, UserPreviewsPage,
     WebBookmarkTagsPage,
 };
 #[cfg(test)]
-pub use types::{
-    PixivImageUrls, PixivMetaSinglePage, PixivUserProfileImages, WebBookmarkTagEntry,
-};
+pub use types::{PixivMetaSinglePage, PixivUserProfileImages, WebBookmarkTagEntry};

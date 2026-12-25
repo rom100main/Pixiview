@@ -11,9 +11,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
 };
 
+use super::avatar::render_user_avatar;
+use super::illust_card::pixiv_thumb_url;
 use crate::pixiv::{BookmarkRestrict, PixivUser, UserPreview};
 
 /// View-agnostic click handlers for [`render_artist_row`].
@@ -52,45 +54,18 @@ fn render_profile_avatar<V: 'static>(
     cx: &Context<V>,
 ) -> AnyElement {
     let user_id = preview.user.id;
-    let avatar_url = preview
-        .user
-        .profile_image_urls
-        .medium
-        .as_deref()
-        .filter(|u| !u.is_empty())
-        .map(ToOwned::to_owned);
-
     div()
         .id(SharedString::from(format!("{id_prefix}-avatar-{user_id}")))
-        .relative()
-        .size(px(ARTIST_AVATAR_PX))
         .flex_shrink_0()
-        .rounded_full()
-        .overflow_hidden()
-        .bg(cx.theme().muted)
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, window, cx| {
             (actions.open_artist)(this, user_id, window, cx);
         }))
-        .child(
-            h_flex()
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground.opacity(0.45))
-                .child(Icon::new(IconName::UserRound)),
-        )
-        .when_some(avatar_url, |frame, url| {
-            frame.child(
-                img(SharedString::from(url))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-        })
+        .child(render_user_avatar(
+            &preview.user.name,
+            preview.user.profile_image_urls.medium.as_deref(),
+            rems(ARTIST_AVATAR_PX / 16.0),
+        ))
         .into_any_element()
 }
 
@@ -160,7 +135,7 @@ fn render_artist_info_column<V: 'static>(
         .into_any_element()
 }
 
-/// Renders an artist card with square profile image, vertical `[Name / @account / Follow]` column,
+/// Renders an artist card with circular profile avatar, vertical `[Name / @account / Follow]` column,
 /// and 3 square rounded preview artworks.
 pub fn render_artist_row<V: 'static>(
     preview: &UserPreview,
@@ -183,11 +158,7 @@ pub fn render_artist_row<V: 'static>(
     for illust in preview.illusts.iter().take(PREVIEW_THUMB_COUNT) {
         rendered = rendered.saturating_add(1);
         let illust_id = illust.id;
-        let thumb_url = if illust.image_urls.square_medium.is_empty() {
-            illust.image_urls.medium.clone()
-        } else {
-            illust.image_urls.square_medium.clone()
-        };
+        let thumb_url = pixiv_thumb_url(&illust.image_urls).to_owned();
         thumbs = thumbs.child(
             div()
                 .id(SharedString::from(format!(

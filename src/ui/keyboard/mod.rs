@@ -10,7 +10,7 @@ use self::state::step_matching_index;
 pub use self::state::{ContentLayout, KeyboardNavigation, KeyboardRegion, RegionLayout};
 use crate::pixiv::{BookmarkRestrict, FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::WorkspaceView;
-use crate::ui::components::remote_feed::FeedKind;
+use crate::ui::remote_feed::FeedKind;
 use crate::ui::favorites_panel::{BookmarkEditorView, EditorTagRow};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;

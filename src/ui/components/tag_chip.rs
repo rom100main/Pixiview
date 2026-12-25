@@ -3,6 +3,14 @@ use gpui_kit::component::{ActiveTheme, Sizable, button::Button, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
 
+/// Trims `translated` and returns `None` when it is empty or duplicates `name` (case-insensitively).
+#[must_use]
+pub fn clean_tag_translation<'a>(name: &str, translated: Option<&'a str>) -> Option<&'a str> {
+    translated
+        .map(str::trim)
+        .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(name))
+}
+
 /// Renders a clickable tag pill (`#name` in foreground, optional translation in muted grey)
 /// that invokes `on_select` with the tag name on click.
 pub fn render_tag_chip<V: 'static>(
@@ -13,10 +21,7 @@ pub fn render_tag_chip<V: 'static>(
     cx: &Context<V>,
 ) -> AnyElement {
     let term = name.to_owned();
-    let translated = translated_name
-        .map(str::trim)
-        .filter(|en| !en.is_empty() && !en.eq_ignore_ascii_case(name))
-        .map(str::to_owned);
+    let translated = clean_tag_translation(name, translated_name).map(str::to_owned);
     let label_text = format!("#{name}");
     let a11y = translated
         .as_ref()
@@ -39,4 +44,17 @@ pub fn render_tag_chip<V: 'static>(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_tag_translation;
+
+    #[test]
+    fn clean_tag_translation_filters_empty_and_duplicate_labels() {
+        assert_eq!(clean_tag_translation("風景", Some("  scenery ")), Some("scenery"));
+        assert_eq!(clean_tag_translation("original", Some("Original")), None);
+        assert_eq!(clean_tag_translation("風景", Some("   ")), None);
+        assert_eq!(clean_tag_translation("風景", None), None);
+    }
 }

@@ -4,7 +4,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::Scrollbar,
@@ -20,6 +19,7 @@ use gpui_kit::{
 use super::view::{DETAIL_RIGHT_PANEL_PX, format_short_date};
 use super::{DetailRightPaneMode, IllustDetailView};
 use crate::pixiv::IllustComment;
+use crate::ui::components::avatar::render_user_avatar;
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
 
@@ -39,17 +39,11 @@ impl IllustDetailView {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.4))
-            .child(
-                Avatar::new()
-                    .size(rems(1.5))
-                    .flex_shrink_0()
-                    .name(comment.user.name.clone())
-                    .placeholder(IconName::UserRound)
-                    .when_some(
-                        comment.user.profile_image_urls.medium.as_deref(),
-                        |a, url| a.src(SharedString::from(url.to_owned())),
-                    ),
-            )
+            .child(render_user_avatar(
+                &comment.user.name,
+                comment.user.profile_image_urls.medium.as_deref(),
+                rems(1.5),
+            ))
             .child(
                 v_flex()
                     .flex_1()

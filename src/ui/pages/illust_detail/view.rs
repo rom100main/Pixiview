@@ -6,7 +6,6 @@ use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::Scrollbar,
@@ -23,7 +22,11 @@ use gpui_kit::{
 use super::{ContextIllustItem, DetailRightPaneMode, IllustDetailView, SaveStatus};
 use crate::pixiv::{BookmarkRestrict, PixivIllust};
 use crate::ui::central_available_width;
-use crate::ui::components::html_text::clean_pixiv_html;
+use crate::ui::components::avatar::render_user_avatar;
+use crate::ui::components::badges::{
+    render_ai_badge, render_overlay_pill, render_x_restrict_badge,
+};
+use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
 use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
@@ -120,20 +123,13 @@ impl IllustDetailView {
                                             }),
                                     )
                                     .when(page_total > 1, |frame| {
-                                        frame.child(
-                                            div()
-                                                .absolute()
-                                                .top_2()
-                                                .right_2()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded(radius)
-                                                .bg(cx.theme().background.opacity(0.8))
-                                                .text_xs()
-                                                .font_semibold()
-                                                .text_color(cx.theme().foreground)
-                                                .child(format!("{page_num} / {page_total}")),
-                                        )
+                                        frame.child(div().absolute().top_2().right_2().child(
+                                            render_overlay_pill(
+                                                format!("{page_num} / {page_total}"),
+                                                false,
+                                                cx,
+                                            ),
+                                        ))
                                     }),
                             )
                             .into_any_element()
@@ -287,34 +283,10 @@ impl IllustDetailView {
             });
 
         if illust.x_restrict > 0 {
-            row = row.child(
-                div()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().danger)
-                    .text_color(cx.theme().danger_foreground)
-                    .text_xs()
-                    .font_semibold()
-                    .child(if illust.x_restrict >= 2 {
-                        "R-18G"
-                    } else {
-                        "R-18"
-                    }),
-            );
+            row = row.child(render_x_restrict_badge(illust.x_restrict, true, cx));
         }
         if illust.illust_ai_type == 2 {
-            row = row.child(
-                div()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().warning)
-                    .text_color(cx.theme().warning_foreground)
-                    .text_xs()
-                    .font_semibold()
-                    .child("AI"),
-            );
+            row = row.child(render_ai_badge(true, cx));
         }
         row.into_any_element()
     }
@@ -379,16 +351,11 @@ impl IllustDetailView {
                             detail_context: None,
                         });
                     }))
-                    .child(
-                        Avatar::new()
-                            .size(rems(2.0))
-                            .flex_shrink_0()
-                            .name(user.name.clone())
-                            .placeholder(IconName::UserRound)
-                            .when_some(user.profile_image_urls.medium.as_deref(), |a, url| {
-                                a.src(SharedString::from(url.to_owned()))
-                            }),
-                    )
+                    .child(render_user_avatar(
+                        &user.name,
+                        user.profile_image_urls.medium.as_deref(),
+                        rems(2.0),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -396,9 +363,7 @@ impl IllustDetailView {
                             .text_sm()
                             .font_semibold()
                             .text_color(cx.theme().foreground)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(user.name.clone()),
                     ),
             )
@@ -563,21 +528,15 @@ impl IllustDetailView {
             );
         }
         if !caption.links.is_empty() {
-            let mut links_row = h_flex().w_full().flex_wrap().gap_1p5();
-            for (ix, link) in caption.links.into_iter().enumerate() {
-                let target = link.url;
-                links_row = links_row.child(
-                    Button::new(SharedString::from(format!("caption-link-{ix}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ExternalLink)
-                        .label(link.label)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.open_url(&target);
-                        })),
-                );
-            }
-            col = col.child(links_row);
+            col = col.child(render_external_links_row(
+                "caption-link",
+                caption
+                    .links
+                    .iter()
+                    .map(|link| (link.label.as_str(), link.url.as_str())),
+                false,
+                cx,
+            ));
         }
 
         col = col.child(self.render_detail_artist_row(illust, cx));

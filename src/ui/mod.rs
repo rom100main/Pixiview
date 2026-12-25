@@ -9,6 +9,7 @@ mod keyboard;
 mod navigation;
 mod pages;
 mod projection;
+mod remote_feed;
 mod services;
 mod shell;
 mod sync;
@@ -23,7 +24,7 @@ use gpui_kit::{
 };
 
 use self::autocomplete::{AUTOCOMPLETE_DEBOUNCE, AutocompleteState};
-use self::components::remote_feed::{FeedKind, fetch_with_session_refresh};
+use self::remote_feed::{FeedKind, fetch_with_session_refresh};
 use self::events::{AppEvent, NavEvent};
 use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
 use self::keyboard::KeyboardNavigation;

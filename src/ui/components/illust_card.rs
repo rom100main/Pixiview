@@ -2,18 +2,29 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    avatar::Avatar,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rems,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 
+use super::avatar::render_artist_chip;
+use super::badges::{render_ai_badge, render_overlay_pill, render_x_restrict_badge};
 use crate::db::IllustCard;
-use crate::pixiv::PixivIllust;
+use crate::pixiv::{PixivIllust, PixivImageUrls};
+
+/// Returns the best thumbnail URL (`square_medium` falling back to `medium` when empty).
+#[must_use]
+pub const fn pixiv_thumb_url(urls: &PixivImageUrls) -> &str {
+    if urls.square_medium.is_empty() {
+        urls.medium.as_str()
+    } else {
+        urls.square_medium.as_str()
+    }
+}
 
 /// View-agnostic click handlers for [`render_illust_card`].
 pub struct CardActions<V: 'static> {
@@ -66,15 +77,10 @@ impl CardData {
 
     #[must_use]
     pub fn from_remote(illust: &PixivIllust) -> Self {
-        let thumb = if illust.image_urls.square_medium.is_empty() {
-            illust.image_urls.medium.clone()
-        } else {
-            illust.image_urls.square_medium.clone()
-        };
         Self {
             id: illust.id,
             title: illust.title.clone(),
-            square_medium_url: thumb,
+            square_medium_url: pixiv_thumb_url(&illust.image_urls).to_owned(),
             page_count: illust.page_count,
             x_restrict: illust.x_restrict,
             is_ai: illust.illust_ai_type == 2,
@@ -196,47 +202,12 @@ fn render_image_badges<V: 'static>(data: &CardData, cx: &Context<V>) -> AnyEleme
         .top_1p5()
         .right_1p5()
         .gap_1()
-        .when(data.is_ai, |badges| {
-            badges.child(
-                div()
-                    .px_1()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().warning.opacity(0.9))
-                    .text_xs()
-                    .text_color(cx.theme().warning_foreground)
-                    .child("AI"),
-            )
-        })
+        .when(data.is_ai, |badges| badges.child(render_ai_badge(false, cx)))
         .when(data.x_restrict > 0, |badges| {
-            badges.child(
-                div()
-                    .px_1()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().danger.opacity(0.9))
-                    .text_xs()
-                    .text_color(cx.theme().danger_foreground)
-                    .child(if data.x_restrict >= 2 {
-                        "R-18G"
-                    } else {
-                        "R-18"
-                    }),
-            )
+            badges.child(render_x_restrict_badge(data.x_restrict, false, cx))
         })
         .when(data.page_count > 1, |badges| {
-            badges.child(
-                h_flex()
-                    .px_1p5()
-                    .py_0p5()
-                    .gap_0p5()
-                    .items_center()
-                    .rounded_sm()
-                    .bg(cx.theme().background.opacity(0.8))
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .child(data.page_count.to_string()),
-            )
+            badges.child(render_overlay_pill(data.page_count.to_string(), false, cx))
         })
         .into_any_element()
 }
@@ -291,13 +262,7 @@ fn render_image_box<V: 'static>(
                     .absolute()
                     .top_1p5()
                     .left_1p5()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().background.opacity(0.8))
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .child(format!("#{rank}")),
+                    .child(render_overlay_pill(format!("#{rank}"), false, cx)),
             )
         })
         .when(
@@ -315,52 +280,6 @@ fn render_image_box<V: 'static>(
             )
         })
         .child(div().absolute().bottom_1p5().right_1p5().child(overlay_btn))
-        .into_any_element()
-}
-
-fn render_artist_footer<V: 'static>(
-    illust_id: i64,
-    artist_id: i64,
-    artist_name: &str,
-    avatar_url: Option<&str>,
-    id_prefix: &'static str,
-    actions: CardActions<V>,
-    cx: &Context<V>,
-) -> AnyElement {
-    let name_owned = artist_name.to_owned();
-    h_flex()
-        .id(SharedString::from(format!(
-            "{id_prefix}-artist-{illust_id}-{artist_id}"
-        )))
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .gap_1p5()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, window, cx| {
-            (actions.open_artist)(this, artist_id, window, cx);
-        }))
-        .child(
-            Avatar::new()
-                .size(rems(1.1))
-                .flex_shrink_0()
-                .name(name_owned.clone())
-                .placeholder(IconName::UserRound)
-                .when_some(avatar_url, |avatar, url| {
-                    avatar.src(SharedString::from(url.to_owned()))
-                }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(name_owned),
-        )
         .into_any_element()
 }
 
@@ -392,9 +311,7 @@ pub fn render_illust_card<V: 'static>(
                 .w_full()
                 .text_xs()
                 .text_color(cx.theme().foreground)
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
+                .truncate()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     (actions.open_illust)(this, illust_id, window, cx);
@@ -406,16 +323,38 @@ pub fn render_illust_card<V: 'static>(
     if options.show_artist
         && let (Some(artist_id), Some(artist_name)) = (data.artist_id, data.artist_name.as_deref())
     {
-        card = card.child(render_artist_footer(
-            illust_id,
+        card = card.child(render_artist_chip(
+            SharedString::from(format!("{}-artist-{illust_id}-{artist_id}", options.id_prefix)),
             artist_id,
             artist_name,
             data.artist_avatar_url.as_deref(),
-            options.id_prefix,
-            actions,
+            actions.open_artist,
             cx,
         ));
     }
 
     card.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pixiv_thumb_url;
+    use crate::pixiv::PixivImageUrls;
+
+    #[test]
+    fn pixiv_thumb_url_falls_back_to_medium_when_square_medium_is_empty() {
+        let with_square = PixivImageUrls {
+            square_medium: "https://i.pximg.net/sq.jpg".to_owned(),
+            medium: "https://i.pximg.net/med.jpg".to_owned(),
+            large: None,
+        };
+        assert_eq!(pixiv_thumb_url(&with_square), "https://i.pximg.net/sq.jpg");
+
+        let only_medium = PixivImageUrls {
+            square_medium: String::new(),
+            medium: "https://i.pximg.net/med.jpg".to_owned(),
+            large: None,
+        };
+        assert_eq!(pixiv_thumb_url(&only_medium), "https://i.pximg.net/med.jpg");
+    }
 }

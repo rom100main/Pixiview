@@ -1,4 +1,11 @@
-//! Pure HTML caption/bio cleaner for Pixiv descriptions (`<br>`, `<a href>`, entities).
+//! HTML caption/bio cleaner and external link chips row for Pixiv descriptions (`<br>`, `<a href>`, entities).
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled};
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +301,30 @@ pub fn clean_pixiv_html(raw: &str) -> CleanedCaption {
         text: cleaned,
         links,
     }
+}
+
+/// Renders a wrapping row of clickable external link chips that open validated URLs in the browser.
+pub fn render_external_links_row<'a, V: 'static>(
+    id_prefix: &'static str,
+    links: impl IntoIterator<Item = (&'a str, &'a str)>,
+    outlined: bool,
+    cx: &Context<V>,
+) -> AnyElement {
+    let mut row = h_flex().w_full().flex_wrap().items_center().gap_1p5();
+    for (ix, (label, url)) in links.into_iter().enumerate() {
+        let target = url.to_owned();
+        let btn = Button::new(SharedString::from(format!("{id_prefix}-{ix}")))
+            .xsmall()
+            .icon(IconName::ExternalLink)
+            .label(label.to_owned())
+            .tooltip(url.to_owned())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.open_url(&target);
+            }));
+        let btn = if outlined { btn.outline() } else { btn.ghost() };
+        row = row.child(btn);
+    }
+    row.into_any_element()
 }
 
 #[cfg(test)]

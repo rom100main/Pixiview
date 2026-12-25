@@ -24,7 +24,9 @@ use super::{SearchTab, SearchView};
 use crate::pixiv::{SearchDateRange, TrendingTag};
 use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
-use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::illust_card::{
+    CardData, CardOptions, pixiv_thumb_url, render_illust_card,
+};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
@@ -267,11 +269,7 @@ impl SearchView {
         } else {
             format!("Open illustration: {}", trend.illust.title)
         };
-        let thumb = if trend.illust.image_urls.square_medium.is_empty() {
-            trend.illust.image_urls.medium.clone()
-        } else {
-            trend.illust.image_urls.square_medium.clone()
-        };
+        let thumb = pixiv_thumb_url(&trend.illust.image_urls).to_owned();
         let radius = cx.theme().radius;
         let group_name = SharedString::from(format!("trending-card-{ix}"));
         let open_illust_btn = Button::new(SharedString::from(format!("trending-open-illust-{ix}")))
