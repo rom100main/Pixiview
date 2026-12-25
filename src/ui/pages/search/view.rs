@@ -6,10 +6,8 @@ use gpui_kit::component::{
     ActiveTheme, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     input::Input,
-    scroll::Scrollbar,
     select::Select,
     spinner::Spinner,
     v_flex,
@@ -17,21 +15,24 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, list, px,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 
 use super::{SearchTab, SearchView};
 use crate::pixiv::{SearchDateRange, TrendingTag};
 use crate::ui::central_available_width;
 use crate::ui::components::artist_row::render_artist_row;
-use crate::ui::components::illust_card::{
-    CardData, CardOptions, pixiv_thumb_url, render_illust_card,
+use crate::ui::components::illust_card::{CardOptions, pixiv_thumb_url};
+use crate::ui::components::page_status::{render_empty_state, render_paginated_status};
+use crate::ui::components::paginated_grid::{
+    GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
+    wrap_load_more_footer,
 };
 use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
-use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
+use crate::ui::projection::grid_row_count;
 
 impl SearchView {
     fn emit_open_tag(_this: &mut Self, tag: &str, _window: &mut Window, cx: &mut Context<Self>) {
@@ -416,104 +417,44 @@ impl SearchView {
         }
         header = header.child(self.render_search_filters(cx));
 
-        if self.state.illusts.is_loading() && self.state.illusts.items.is_empty() {
-            header = header.child(
-                v_flex()
-                    .w_full()
-                    .py_12()
-                    .items_center()
-                    .gap_3()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Searching illustrations…"),
-                    ),
-            );
-        } else if !self.state.illusts.is_loading()
-            && self.state.illusts.items.is_empty()
-            && self.state.illusts.error().is_none()
-        {
-            header = header.child(
-                v_flex().w_full().py_12().items_center().child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No matching illustrations"))
-                            .description(EmptyDescription::new().child(
-                                "Try broadening your search filters or picking a related tag above.",
-                            )),
-                    ),
-                ),
-            );
+        if let Some(status) = render_paginated_status(
+            &self.state.illusts,
+            Some("Searching illustrations…"),
+            "No matching illustrations",
+            "Try broadening your search filters or picking a related tag above.",
+            cx,
+        ) {
+            header = header.child(status);
         }
 
         header.into_any_element()
     }
 
     fn render_search_illust_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
-        let tile_px = self.state.illusts.last_tile_px;
-        let total = self.state.illusts.items.len();
-        let total_rows = grid_row_count(total);
+        let total_rows = grid_row_count(self.state.illusts.items.len());
+        trigger_prefetch_if_needed(
+            row_index,
+            total_rows,
+            2,
+            &self.state.illusts,
+            |this, cx| this.run_search_illusts(true, cx),
+            cx,
+        );
 
-        if row_index.saturating_add(2) >= total_rows
-            && self.state.illusts.has_next_page()
-            && !self.state.illusts.is_busy()
-        {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.run_search_illusts(true, cx);
-                });
-            })
-            .detach();
-        }
-
-        let range = row_slice_range(row_index, total);
-        let start_idx = range.start;
-        let rendered_count = range.len();
-        let mut row = h_flex()
-            .w_full()
-            .px_4()
-            .gap(px(GRID_GAP_PX))
-            .pb(px(GRID_GAP_PX));
-
-        if let Some(slice) = self.state.illusts.items.get(range) {
-            for (offset, illust) in slice.iter().enumerate() {
-                let data = CardData::from_remote(illust);
-                let item_ix = start_idx.saturating_add(offset);
-                let opts = CardOptions {
-                    focused: self.focused_index == Some(item_ix),
-                    id_prefix: "search",
-                    ..CardOptions::BROWSE
-                };
-                row = row.child(render_illust_card(
-                    &data,
-                    tile_px,
-                    opts,
-                    Self::CARD_ACTIONS,
-                    cx,
-                ));
-            }
-        }
-        for _ in 0..GRID_COLUMNS.saturating_sub(rendered_count) {
-            row = row.child(div().flex_1().min_w_0());
-        }
-
+        let row = render_illust_grid_row(
+            &self.state.illusts.items,
+            row_index,
+            GridRowSpec::six_wide(self.state.illusts.last_tile_px, self.focused_index),
+            CardOptions {
+                id_prefix: "search",
+                ..CardOptions::BROWSE
+            },
+            false,
+            Self::CARD_ACTIONS,
+            cx,
+        );
         let is_last = row_index.saturating_add(1) == total_rows;
-        v_flex()
-            .w_full()
-            .child(row)
-            .when(is_last && self.state.illusts.is_loading_more(), |col| {
-                    col.child(
-                        h_flex()
-                            .w_full()
-                            .py_4()
-                            .justify_center()
-                            .child(Spinner::new().color(cx.theme().primary)),
-                    )
-                },
-            )
-            .into_any_element()
+        wrap_load_more_footer(row, is_last, self.state.illusts.is_loading_more(), cx)
     }
 
     fn render_search_users_header(&self, cx: &Context<Self>) -> AnyElement {
@@ -527,15 +468,11 @@ impl SearchView {
 
         if self.state.query.word.trim().is_empty() {
             return header
-                .child(
-                    Empty::new().p_6().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("Search for artists"))
-                            .description(EmptyDescription::new().child(
-                                "Type an artist name or handle in the top search bar and press Enter.",
-                            )),
-                    ),
-                )
+                .child(render_empty_state(
+                    "Search for artists",
+                    "Type an artist name or handle in the top search bar and press Enter.",
+                    None,
+                ))
                 .into_any_element();
         }
 
@@ -543,34 +480,14 @@ impl SearchView {
             header = header.child(Alert::error("search-user-err", error.to_owned()));
         }
 
-        if self.state.users.is_loading() && self.state.users.items.is_empty() {
-            header = header.child(
-                v_flex()
-                    .w_full()
-                    .py_12()
-                    .items_center()
-                    .gap_3()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Searching artists…"),
-                    ),
-            );
-        } else if !self.state.users.is_loading()
-            && self.state.users.items.is_empty()
-            && self.state.users.error().is_none()
-        {
-            header = header.child(
-                v_flex().w_full().py_12().items_center().child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No matching artists"))
-                            .description(EmptyDescription::new().child("Try a different name.")),
-                    ),
-                ),
-            );
+        if let Some(status) = render_paginated_status(
+            &self.state.users,
+            Some("Searching artists…"),
+            "No matching artists",
+            "Try a different name.",
+            cx,
+        ) {
+            header = header.child(status);
         }
 
         header.into_any_element()
@@ -578,17 +495,14 @@ impl SearchView {
 
     fn render_search_user_row(&self, user_idx: usize, cx: &Context<Self>) -> AnyElement {
         let total = self.state.users.items.len();
-        if user_idx.saturating_add(3) >= total
-            && self.state.users.has_next_page()
-            && !self.state.users.is_busy()
-        {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.run_search_users(true, cx);
-                });
-            })
-            .detach();
-        }
+        trigger_prefetch_if_needed(
+            user_idx,
+            total,
+            3,
+            &self.state.users,
+            |this, cx| this.run_search_users(true, cx),
+            cx,
+        );
         let Some(preview) = self.state.users.items.get(user_idx) else {
             return div().into_any_element();
         };
@@ -598,27 +512,16 @@ impl SearchView {
             .is_artist_followed(preview.user.id, preview.user.is_followed);
         let focused = self.focused_index == Some(user_idx);
         let is_last = user_idx.saturating_add(1) == total;
-        v_flex()
-            .w_full()
-            .child(render_artist_row(
-                preview,
-                followed,
-                focused,
-                self.state.users.last_tile_px,
-                "search-u",
-                Self::ARTIST_ROW_ACTIONS,
-                cx,
-            ))
-            .when(is_last && self.state.users.is_loading_more(), |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .py_4()
-                        .justify_center()
-                        .child(Spinner::new().color(cx.theme().primary)),
-                )
-            })
-            .into_any_element()
+        let row = render_artist_row(
+            preview,
+            followed,
+            focused,
+            self.state.users.last_tile_px,
+            "search-u",
+            Self::ARTIST_ROW_ACTIONS,
+            cx,
+        );
+        wrap_load_more_footer(row, is_last, self.state.users.is_loading_more(), cx)
     }
 }
 
@@ -628,47 +531,21 @@ impl Render for SearchView {
         match self.state.tab {
             SearchTab::Illustrations => {
                 let scroll = self.state.illusts.scroll.clone();
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .size_full()
-                    .child(
-                        list(
-                            scroll.clone(),
-                            cx.processor(|this, index: usize, _, cx| {
-                                let Some(row_index) = index.checked_sub(1) else {
-                                    return this.render_search_illusts_header(cx);
-                                };
-                                this.render_search_illust_row(row_index, cx)
-                            }),
-                        )
-                        .size_full(),
-                    )
-                    .child(Scrollbar::vertical(&scroll))
-                    .into_any_element()
+                render_header_list(
+                    &scroll,
+                    |this, _, cx| this.render_search_illusts_header(cx),
+                    |this, row_index, _, cx| this.render_search_illust_row(row_index, cx),
+                    cx,
+                )
             }
             SearchTab::Users => {
                 let scroll = self.state.users.scroll.clone();
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .size_full()
-                    .child(
-                        list(
-                            scroll.clone(),
-                            cx.processor(|this, index: usize, _, cx| {
-                                let Some(user_idx) = index.checked_sub(1) else {
-                                    return this.render_search_users_header(cx);
-                                };
-                                this.render_search_user_row(user_idx, cx)
-                            }),
-                        )
-                        .size_full(),
-                    )
-                    .child(Scrollbar::vertical(&scroll))
-                    .into_any_element()
+                render_header_list(
+                    &scroll,
+                    |this, _, cx| this.render_search_users_header(cx),
+                    |this, user_idx, _, cx| this.render_search_user_row(user_idx, cx),
+                    cx,
+                )
             }
         }
     }

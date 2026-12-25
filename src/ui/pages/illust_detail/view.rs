@@ -28,7 +28,11 @@ use crate::ui::components::badges::{
 };
 use crate::ui::components::follow_button::render_follow_button;
 use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
-use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::illust_card::CardOptions;
+use crate::ui::components::paginated_grid::{
+    GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
+    wrap_load_more_footer,
+};
 use crate::ui::components::tag_chip::render_tag_chip;
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
@@ -537,87 +541,49 @@ impl IllustDetailView {
     }
 
     fn render_related_row(&self, row_index: usize, cx: &Context<Self>) -> AnyElement {
-        let total = self.state.related.items.len();
-        let total_rows = total.div_ceil(2);
+        let total_rows = self.state.related.items.len().div_ceil(2);
+        trigger_prefetch_if_needed(
+            row_index,
+            total_rows,
+            2,
+            &self.state.related,
+            Self::load_more_related,
+            cx,
+        );
 
-        if row_index.saturating_add(2) >= total_rows
-            && self.state.related.has_next_page()
-            && !self.state.related.is_busy()
-        {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.load_more_related(cx);
-                });
-            })
-            .detach();
-        }
-
-        let start = row_index.saturating_mul(2);
-        let end = start.saturating_add(2).min(total);
-        let mut row = h_flex().w_full().px_4().gap_2().pb_2();
-        let mut rendered = 0_usize;
-        if let Some(slice) = self.state.related.items.get(start..end) {
-            for (offset, item) in slice.iter().enumerate() {
-                rendered = rendered.saturating_add(1);
-                let data = CardData::from_remote(item);
-                let item_ix = start.saturating_add(offset);
-                let opts = CardOptions {
-                    focused: self.focused_index == Some(item_ix),
-                    ..CardOptions::RELATED
-                };
-                row = row.child(render_illust_card(
-                    &data,
-                    RELATED_TILE_PX,
-                    opts,
-                    Self::CARD_ACTIONS,
-                    cx,
-                ));
-            }
-        }
-        if rendered < 2 {
-            row = row.child(div().flex_1().min_w_0());
-        }
-
+        let row = render_illust_grid_row(
+            &self.state.related.items,
+            row_index,
+            GridRowSpec {
+                columns: 2,
+                gap_px: 8.0,
+                tile_px: RELATED_TILE_PX,
+                focused_index: self.focused_index,
+            },
+            CardOptions::RELATED,
+            false,
+            Self::CARD_ACTIONS,
+            cx,
+        );
         let is_last = row_index.saturating_add(1) == total_rows;
-        v_flex()
-            .w_full()
-            .child(row)
-            .when(is_last && self.state.related.is_loading_more(), |c| {
-                c.child(
-                    h_flex()
-                        .w_full()
-                        .py_3()
-                        .justify_center()
-                        .child(Spinner::new().small().color(cx.theme().primary)),
-                )
-            })
-            .when(is_last, Styled::pb_2)
-            .into_any_element()
+        wrap_load_more_footer(row, is_last, self.state.related.is_loading_more(), cx)
     }
 
     fn render_detail_metadata_pane(&self, cx: &Context<Self>) -> AnyElement {
         let scroll = self.state.related.scroll.clone();
-        div()
-            .relative()
+        v_flex()
             .w(px(DETAIL_RIGHT_PANEL_PX))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(
-                list(
-                    scroll.clone(),
-                    cx.processor(|this, index: usize, _, cx| {
-                        let Some(row_index) = index.checked_sub(1) else {
-                            return this.render_detail_metadata_header(cx);
-                        };
-                        this.render_related_row(row_index, cx)
-                    }),
-                )
-                .size_full(),
-            )
-            .child(Scrollbar::vertical(&scroll))
+            .child(render_header_list(
+                &scroll,
+                |this, _, cx| this.render_detail_metadata_header(cx),
+                |this, row_index, _, cx| this.render_related_row(row_index, cx),
+                cx,
+            ))
             .into_any_element()
     }
 }

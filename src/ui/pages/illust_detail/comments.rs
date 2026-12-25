@@ -6,20 +6,22 @@ use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    scroll::Scrollbar,
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, list, px, rems,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rems,
 };
 
 use super::view::{DETAIL_RIGHT_PANEL_PX, format_short_date};
 use super::{DetailRightPaneMode, IllustDetailView};
 use crate::pixiv::IllustComment;
 use crate::ui::components::avatar::render_user_avatar;
+use crate::ui::components::paginated_grid::{
+    render_scrollable_list, trigger_prefetch_if_needed, wrap_load_more_footer,
+};
 use crate::ui::events::NavEvent;
 use crate::ui::navigation::Page;
 
@@ -196,53 +198,31 @@ impl IllustDetailView {
                             .child("Comments"),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        list(
-                            scroll.clone(),
-                            cx.processor(|this, idx: usize, _, cx| {
-                                let total = this.state.comments.items.len();
-                                if idx.saturating_add(4) >= total
-                                    && this.state.comments.has_next_page()
-                                    && !this.state.comments.is_busy()
-                                {
-                                    cx.spawn(async move |this, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.load_more_comments(cx);
-                                        });
-                                    })
-                                    .detach();
-                                }
-                                let Some(comment) = this.state.comments.items.get(idx) else {
-                                    return div().into_any_element();
-                                };
-                                let is_last = idx.saturating_add(1) == total;
-                                v_flex()
-                                    .w_full()
-                                    .px_4()
-                                    .child(Self::render_comment_item(comment, cx))
-                                    .when(
-                                        is_last && this.state.comments.is_loading_more(),
-                                        |col| {
-                                            col.child(
-                                                h_flex().w_full().py_3().justify_center().child(
-                                                    Spinner::new().color(cx.theme().primary),
-                                                ),
-                                            )
-                                        },
-                                    )
-                                    .into_any_element()
-                            }),
-                        )
-                        .size_full(),
-                    )
-                    .child(Scrollbar::vertical(&scroll)),
-            )
+            .child(render_scrollable_list(
+                &scroll,
+                |this, idx, _, cx| {
+                    let total = this.state.comments.items.len();
+                    trigger_prefetch_if_needed(
+                        idx,
+                        total,
+                        4,
+                        &this.state.comments,
+                        Self::load_more_comments,
+                        cx,
+                    );
+                    let Some(comment) = this.state.comments.items.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    let is_last = idx.saturating_add(1) == total;
+                    let content = div()
+                        .w_full()
+                        .px_4()
+                        .child(Self::render_comment_item(comment, cx))
+                        .into_any_element();
+                    wrap_load_more_footer(content, is_last, this.state.comments.is_loading_more(), cx)
+                },
+                cx,
+            ))
             .into_any_element()
     }
 }

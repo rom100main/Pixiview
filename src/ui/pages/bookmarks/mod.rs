@@ -12,24 +12,25 @@ use gpui_kit::component::{
     ActiveTheme, IndexPath,
     alert::Alert,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     input::{InputEvent, InputState},
-    scroll::Scrollbar,
     select::{SelectEvent, SelectState},
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement, Render, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, list, px,
+    ListAlignment, ListOffset, ListState, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 
 use crate::db::{FilterState, IndexedArtistEntry, IndexedTagEntry, SortOrder};
 use crate::ui::central_available_width;
-use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, render_illust_card};
+use crate::ui::components::illust_card::{CardActions, CardData, CardOptions};
+use crate::ui::components::page_status::{render_empty_state, render_loading_state};
+use crate::ui::components::paginated_grid::{
+    GridRowSpec, render_card_data_row, render_header_list,
+};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
@@ -480,40 +481,29 @@ impl BookmarksView {
     fn render_grid_row(&self, row_index: usize, tile_px: f32, cx: &Context<Self>) -> AnyElement {
         let range = row_slice_range(row_index, self.illust_indices.len());
         let start_idx = range.start;
-        let rendered_count = range.len();
-        let mut row = h_flex()
-            .w_full()
-            .px_4()
-            .gap(px(GRID_GAP_PX))
-            .pb(px(GRID_GAP_PX));
-
         let index = self.services.read(cx).index.clone();
-        if let (Some(index), Some(slice)) = (index.as_ref(), self.illust_indices.get(range)) {
-            for (offset, &illust_idx) in slice.iter().enumerate() {
-                if let Some(illust) = index.illust(illust_idx) {
-                    let data = CardData::from_local(illust);
-                    let item_ix = start_idx.saturating_add(offset);
-                    let opts = CardOptions {
-                        focused: self.focused_index == Some(item_ix),
-                        ..CardOptions::BOOKMARKS
-                    };
-                    row = row.child(render_illust_card(
-                        &data,
-                        tile_px,
-                        opts,
-                        Self::CARD_ACTIONS,
-                        cx,
-                    ));
-                }
-            }
-        }
+        let cards: Vec<(usize, CardData)> = index
+            .as_ref()
+            .zip(self.illust_indices.get(range))
+            .map_or_default(|(index, slice)| {
+                slice
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(offset, &illust_idx)| {
+                        let illust = index.illust(illust_idx)?;
+                        Some((start_idx.saturating_add(offset), CardData::from_local(illust)))
+                    })
+                    .collect()
+            });
 
-        let trailing_spacers = GRID_COLUMNS.saturating_sub(rendered_count);
-        for _ in 0..trailing_spacers {
-            row = row.child(div().flex_1().min_w_0().h(px(tile_px)));
-        }
-
-        row.into_any_element()
+        render_card_data_row(
+            cards,
+            GridRowSpec::six_wide(tile_px, self.focused_index),
+            CardOptions::BOOKMARKS,
+            false,
+            Self::CARD_ACTIONS,
+            cx,
+        )
     }
 
     fn render_empty_bookmarks_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -535,54 +525,26 @@ impl BookmarksView {
             })
         };
         if let Some((detail_line, retry_active)) = syncing_snapshot {
-            return Some(
-                v_flex()
-                    .w_full()
-                    .py_12()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(if retry_active {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(detail_line),
-                    )
-                    .into_any_element(),
-            );
+            return Some(render_loading_state(
+                Some(SharedString::from(detail_line)),
+                retry_active,
+                cx,
+            ));
         }
 
-        Some(
-            v_flex()
-                .w_full()
-                .py_12()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child("No bookmarks match your filters"))
-                            .description(EmptyDescription::new().child(
-                                "Adjust your search, checkboxes, tag, or artist filters to see results.",
-                            )),
-                    ),
-                )
-                .child(
-                    Button::new("reset-filters")
-                        .primary()
-                        .label("Reset filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reset_filters(window, cx);
-                        })),
-                )
-                .into_any_element(),
-        )
+        let reset_btn = Button::new("reset-filters")
+            .primary()
+            .label("Reset filters")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.reset_filters(window, cx);
+            }))
+            .into_any_element();
+
+        Some(render_empty_state(
+            "No bookmarks match your filters",
+            "Adjust your search, checkboxes, tag, or artist filters to see results.",
+            Some(reset_btn),
+        ))
     }
 
     fn render_controls_header(&self, cx: &Context<Self>) -> AnyElement {
@@ -638,38 +600,18 @@ impl BookmarksView {
             )
             .into_any_element()
     }
-
-    fn render_content_item(
-        &self,
-        index: usize,
-        _window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(row_index) = index.checked_sub(1) else {
-            return self.render_controls_header(cx);
-        };
-        self.render_grid_row(row_index, self.last_tile_px, cx)
-    }
 }
 
 impl Render for BookmarksView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_content_list(window);
+        let scroll = self.content_scroll.clone();
 
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .size_full()
-            .child(
-                list(
-                    self.content_scroll.clone(),
-                    cx.processor(|this, index, window, cx| {
-                        this.render_content_item(index, window, cx)
-                    }),
-                )
-                .size_full(),
-            )
-            .child(Scrollbar::vertical(&self.content_scroll))
+        render_header_list(
+            &scroll,
+            |this, _, cx| this.render_controls_header(cx),
+            |this, row_index, _, cx| this.render_grid_row(row_index, this.last_tile_px, cx),
+            cx,
+        )
     }
 }

@@ -4,29 +4,26 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
-    alert::Alert,
-    button::Button,
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
-    h_flex,
-    scroll::Scrollbar,
-    spinner::Spinner,
-    v_flex,
+    ActiveTheme, Sizable, alert::Alert, button::Button, h_flex, v_flex,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, list, px,
+    Styled, Subscription, Window, div,
 };
 
 use crate::pixiv::{FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::central_available_width;
-use crate::ui::components::illust_card::{CardActions, CardData, CardOptions, render_illust_card};
+use crate::ui::components::illust_card::{CardActions, CardOptions};
+use crate::ui::components::page_status::render_paginated_status;
+use crate::ui::components::paginated_grid::{
+    GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
+    wrap_load_more_footer,
+};
 use crate::ui::components::pill_tabs::{PillTab, render_pill_tabs};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::navigation::Page;
 use crate::ui::pages::illust_detail::ContextIllustItem;
-use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
+use crate::ui::projection::{GRID_COLUMNS, grid_row_count};
 use crate::ui::remote_feed::{FeedKind, RemoteFeeds, fetch_with_session_refresh};
 use crate::ui::services::AppServices;
 
@@ -467,40 +464,14 @@ impl FeedsView {
             }
         }
 
-        if state.is_loading() && state.items.is_empty() {
-            header = header.child(
-                v_flex()
-                    .w_full()
-                    .py_12()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(Spinner::new().color(cx.theme().primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Loading illustrations…"),
-                    ),
-            );
-        } else if !state.is_loading() && state.items.is_empty() && state.error().is_none() {
-            header = header.child(
-                v_flex()
-                    .w_full()
-                    .py_12()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Empty::new().header(
-                            EmptyHeader::new()
-                                .title(EmptyTitle::new().child("Nothing here yet"))
-                                .description(
-                                    EmptyDescription::new()
-                                        .child("Try refreshing or selecting another category."),
-                                ),
-                        ),
-                    ),
-            );
+        if let Some(status) = render_paginated_status(
+            state,
+            Some("Loading illustrations…"),
+            "Nothing here yet",
+            "Try refreshing or selecting another category.",
+            cx,
+        ) {
+            header = header.child(status);
         }
 
         header.into_any_element()
@@ -513,75 +484,35 @@ impl FeedsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let state = self.feeds.get(kind);
-        let tile_px = state.last_tile_px;
-        let total = state.items.len();
-        let total_rows = grid_row_count(total);
+        let total_rows = grid_row_count(state.items.len());
+        trigger_prefetch_if_needed(
+            row_index,
+            total_rows,
+            2,
+            state,
+            move |this, cx| this.load_feed(kind, true, cx),
+            cx,
+        );
 
-        // Trigger infinite scroll when rendering within 2 rows of the bottom.
-        if row_index.saturating_add(2) >= total_rows && state.has_next_page() && !state.is_busy() {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.load_feed(kind, true, cx);
-                });
-            })
-            .detach();
-        }
-
-        let range = row_slice_range(row_index, total);
-        let start_idx = range.start;
-        let rendered_count = range.len();
         let id_prefix = match kind {
             FeedKind::Home => "home",
             FeedKind::Rankings => "rank",
             FeedKind::Feed => "feed",
         };
-
-        let mut row = h_flex()
-            .w_full()
-            .px_4()
-            .gap(px(GRID_GAP_PX))
-            .pb(px(GRID_GAP_PX));
-
-        if let Some(slice) = state.items.get(range) {
-            for (offset, illust) in slice.iter().enumerate() {
-                let data = CardData::from_remote(illust);
-                let item_ix = start_idx.saturating_add(offset);
-                let rank_badge = (kind == FeedKind::Rankings).then(|| item_ix.saturating_add(1));
-                let opts = CardOptions {
-                    focused: self.focused_index == Some(item_ix),
-                    rank_badge,
-                    id_prefix,
-                    ..CardOptions::BROWSE
-                };
-                row = row.child(render_illust_card(
-                    &data,
-                    tile_px,
-                    opts,
-                    Self::CARD_ACTIONS,
-                    cx,
-                ));
-            }
-        }
-
-        let trailing = GRID_COLUMNS.saturating_sub(rendered_count);
-        for _ in 0..trailing {
-            row = row.child(div().flex_1().min_w_0());
-        }
-
+        let row = render_illust_grid_row(
+            &state.items,
+            row_index,
+            GridRowSpec::six_wide(state.last_tile_px, self.focused_index),
+            CardOptions {
+                id_prefix,
+                ..CardOptions::BROWSE
+            },
+            kind == FeedKind::Rankings,
+            Self::CARD_ACTIONS,
+            cx,
+        );
         let is_last_row = row_index.saturating_add(1) == total_rows;
-        v_flex()
-            .w_full()
-            .child(row)
-            .when(is_last_row && state.is_loading_more(), |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .py_4()
-                        .justify_center()
-                        .child(Spinner::new().color(cx.theme().primary)),
-                )
-            })
-            .into_any_element()
+        wrap_load_more_footer(row, is_last_row, state.is_loading_more(), cx)
     }
 }
 
@@ -592,23 +523,11 @@ impl Render for FeedsView {
         self.feeds.get_mut(kind).sync_illust_grid(width);
         let scroll = self.feeds.get(kind).scroll.clone();
 
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .size_full()
-            .child(
-                list(
-                    scroll.clone(),
-                    cx.processor(move |this, index: usize, _, cx| {
-                        let Some(row_index) = index.checked_sub(1) else {
-                            return this.render_feed_header(kind, cx);
-                        };
-                        this.render_remote_grid_row(kind, row_index, cx)
-                    }),
-                )
-                .size_full(),
-            )
-            .child(Scrollbar::vertical(&scroll))
+        render_header_list(
+            &scroll,
+            move |this, _, cx| this.render_feed_header(kind, cx),
+            move |this, row_index, _, cx| this.render_remote_grid_row(kind, row_index, cx),
+            cx,
+        )
     }
 }

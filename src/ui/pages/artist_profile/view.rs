@@ -3,19 +3,11 @@
 //! on left; `Similar artist` on right), 6-wide grid without artist footer, and shared `ArtistRow` list.
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
-use gpui_kit::component::{
-    ActiveTheme,
-    alert::Alert,
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
-    h_flex,
-    scroll::Scrollbar,
-    spinner::Spinner,
-    v_flex,
-};
+use gpui_kit::component::{ActiveTheme, alert::Alert, h_flex, spinner::Spinner, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, IntoElement, ObjectFit, ParentElement, Render, SharedString, Styled,
-    StyledImage, Window, div, img, list, px, rems,
+    StyledImage, Window, div, img, px, rems,
 };
 
 use std::collections::HashSet;
@@ -27,9 +19,14 @@ use crate::ui::components::artist_row::render_artist_row;
 use crate::ui::components::avatar::render_user_avatar;
 use crate::ui::components::follow_button::render_follow_controls;
 use crate::ui::components::html_text::{clean_pixiv_html, render_external_links_row};
-use crate::ui::components::illust_card::{CardData, CardOptions, render_illust_card};
+use crate::ui::components::illust_card::CardOptions;
+use crate::ui::components::page_status::render_paginated_status;
+use crate::ui::components::paginated_grid::{
+    GridRowSpec, render_header_list, render_illust_grid_row, trigger_prefetch_if_needed,
+    wrap_load_more_footer,
+};
 use crate::ui::components::pill_tabs::{PillTab, render_pill_tab, render_pill_tabs};
-use crate::ui::projection::{GRID_COLUMNS, GRID_GAP_PX, grid_row_count, row_slice_range};
+use crate::ui::projection::grid_row_count;
 
 const ARTIST_BANNER_HEIGHT_PX: f32 = 164.0;
 
@@ -302,27 +299,14 @@ impl ArtistProfileView {
                 if let Some(err) = self.state.similar.error() {
                     header = header.child(Alert::error("artist-sim-err", err.to_owned()));
                 }
-                if self.state.similar.is_loading() && self.state.similar.items.is_empty() {
-                    header = header.child(
-                        h_flex()
-                            .w_full()
-                            .py_10()
-                            .justify_center()
-                            .child(Spinner::new().color(cx.theme().primary)),
-                    );
-                } else if !self.state.similar.is_loading()
-                    && self.state.similar.items.is_empty()
-                    && self.state.similar.error().is_none()
-                {
-                    header = header.child(
-                        Empty::new().p_6().header(
-                            EmptyHeader::new()
-                                .title(EmptyTitle::new().child("No similar artists found"))
-                                .description(EmptyDescription::new().child(
-                                    "Pixiv did not return related artists for this profile.",
-                                )),
-                        ),
-                    );
+                if let Some(status) = render_paginated_status(
+                    &self.state.similar,
+                    None,
+                    "No similar artists found",
+                    "Pixiv did not return related artists for this profile.",
+                    cx,
+                ) {
+                    header = header.child(status);
                 }
             }
             tab => {
@@ -330,28 +314,14 @@ impl ArtistProfileView {
                     if let Some(err) = feed.error() {
                         header = header.child(Alert::error("artist-tab-err", err.to_owned()));
                     }
-                    if feed.is_loading() && feed.items.is_empty() {
-                        header = header.child(
-                            h_flex()
-                                .w_full()
-                                .py_10()
-                                .justify_center()
-                                .child(Spinner::new().color(cx.theme().primary)),
-                        );
-                    } else if !feed.is_loading()
-                        && feed.items.is_empty()
-                        && feed.error().is_none()
-                    {
-                        header = header.child(
-                            Empty::new().p_6().header(
-                                EmptyHeader::new()
-                                    .title(EmptyTitle::new().child("Nothing here yet"))
-                                    .description(
-                                        EmptyDescription::new()
-                                            .child("This artist has no public works in this tab."),
-                                    ),
-                            ),
-                        );
+                    if let Some(status) = render_paginated_status(
+                        feed,
+                        None,
+                        "Nothing here yet",
+                        "This artist has no public works in this tab.",
+                        cx,
+                    ) {
+                        header = header.child(status);
                     }
                 }
             }
@@ -369,78 +339,39 @@ impl ArtistProfileView {
         let Some(feed) = self.state.works_feed(tab) else {
             return div().into_any_element();
         };
-        let tile_px = feed.last_tile_px;
-        let total = feed.items.len();
-        let total_rows = grid_row_count(total);
+        let total_rows = grid_row_count(feed.items.len());
+        trigger_prefetch_if_needed(
+            row_index,
+            total_rows,
+            2,
+            feed,
+            move |this, cx| this.load_works_tab(tab, true, cx),
+            cx,
+        );
 
-        if row_index.saturating_add(2) >= total_rows && feed.has_next_page() && !feed.is_busy() {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.load_works_tab(tab, true, cx);
-                });
-            })
-            .detach();
-        }
-
-        let range = row_slice_range(row_index, total);
-        let start_idx = range.start;
-        let rendered_count = range.len();
-        let mut row = h_flex()
-            .w_full()
-            .px_4()
-            .gap(px(GRID_GAP_PX))
-            .pb(px(GRID_GAP_PX));
-
-        if let Some(slice) = feed.items.get(range) {
-            for (offset, illust) in slice.iter().enumerate() {
-                let data = CardData::from_remote(illust);
-                let item_ix = start_idx.saturating_add(offset);
-                let opts = CardOptions {
-                    focused: self.focused_index == Some(item_ix),
-                    ..CardOptions::ARTIST_WORK
-                };
-                row = row.child(render_illust_card(
-                    &data,
-                    tile_px,
-                    opts,
-                    Self::CARD_ACTIONS,
-                    cx,
-                ));
-            }
-        }
-        for _ in 0..GRID_COLUMNS.saturating_sub(rendered_count) {
-            row = row.child(div().flex_1().min_w_0());
-        }
-
+        let row = render_illust_grid_row(
+            &feed.items,
+            row_index,
+            GridRowSpec::six_wide(feed.last_tile_px, self.focused_index),
+            CardOptions::ARTIST_WORK,
+            false,
+            Self::CARD_ACTIONS,
+            cx,
+        );
         let is_last = row_index.saturating_add(1) == total_rows;
-        v_flex()
-            .w_full()
-            .child(row)
-            .when(is_last && feed.is_loading_more(), |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .py_4()
-                        .justify_center()
-                        .child(Spinner::new().color(cx.theme().primary)),
-                )
-            })
-            .into_any_element()
+        wrap_load_more_footer(row, is_last, feed.is_loading_more(), cx)
     }
 
     fn render_artist_similar_row(&self, sim_idx: usize, cx: &Context<Self>) -> AnyElement {
         let total = self.state.similar.items.len();
-        if sim_idx.saturating_add(3) >= total
-            && self.state.similar.has_next_page()
-            && !self.state.similar.is_busy()
-        {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.load_similar(true, cx);
-                });
-            })
-            .detach();
-        }
+        trigger_prefetch_if_needed(
+            sim_idx,
+            total,
+            3,
+            &self.state.similar,
+            |this, cx| this.load_similar(true, cx),
+            cx,
+        );
         let Some(preview) = self.state.similar.items.get(sim_idx) else {
             return div().into_any_element();
         };
@@ -450,27 +381,16 @@ impl ArtistProfileView {
             .is_artist_followed(preview.user.id, preview.user.is_followed);
         let focused = self.focused_index == Some(sim_idx);
         let is_last = sim_idx.saturating_add(1) == total;
-        v_flex()
-            .w_full()
-            .child(render_artist_row(
-                preview,
-                followed,
-                focused,
-                self.state.similar.last_tile_px,
-                "artist-sim",
-                Self::ARTIST_ROW_ACTIONS,
-                cx,
-            ))
-            .when(is_last && self.state.similar.is_loading_more(), |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .py_4()
-                        .justify_center()
-                        .child(Spinner::new().color(cx.theme().primary)),
-                )
-            })
-            .into_any_element()
+        let row = render_artist_row(
+            preview,
+            followed,
+            focused,
+            self.state.similar.last_tile_px,
+            "artist-sim",
+            Self::ARTIST_ROW_ACTIONS,
+            cx,
+        );
+        wrap_load_more_footer(row, is_last, self.state.similar.is_loading_more(), cx)
     }
 }
 
@@ -480,49 +400,23 @@ impl Render for ArtistProfileView {
         let tab = self.state.tab;
         if tab == ArtistTab::Similar {
             let scroll = self.state.similar.scroll.clone();
-            return div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .size_full()
-                .child(
-                    list(
-                        scroll.clone(),
-                        cx.processor(|this, index: usize, _, cx| {
-                            let Some(sim_idx) = index.checked_sub(1) else {
-                                return this.render_artist_header(cx);
-                            };
-                            this.render_artist_similar_row(sim_idx, cx)
-                        }),
-                    )
-                    .size_full(),
-                )
-                .child(Scrollbar::vertical(&scroll))
-                .into_any_element();
+            return render_header_list(
+                &scroll,
+                |this, _, cx| this.render_artist_header(cx),
+                |this, sim_idx, _, cx| this.render_artist_similar_row(sim_idx, cx),
+                cx,
+            );
         }
 
         let Some(feed) = self.state.works_feed(tab) else {
             return div().into_any_element();
         };
         let scroll = feed.scroll.clone();
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .size_full()
-            .child(
-                list(
-                    scroll.clone(),
-                    cx.processor(move |this, index: usize, _, cx| {
-                        let Some(row_index) = index.checked_sub(1) else {
-                            return this.render_artist_header(cx);
-                        };
-                        this.render_artist_work_row(tab, row_index, cx)
-                    }),
-                )
-                .size_full(),
-            )
-            .child(Scrollbar::vertical(&scroll))
-            .into_any_element()
+        render_header_list(
+            &scroll,
+            |this, _, cx| this.render_artist_header(cx),
+            move |this, row_index, _, cx| this.render_artist_work_row(tab, row_index, cx),
+            cx,
+        )
     }
 }

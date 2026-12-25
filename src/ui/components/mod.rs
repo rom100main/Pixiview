@@ -5,6 +5,8 @@ pub mod badges;
 pub mod follow_button;
 pub mod html_text;
 pub mod illust_card;
+pub mod page_status;
+pub mod paginated_grid;
 pub mod pill_tabs;
 pub mod tag_chip;
 
