@@ -226,7 +226,7 @@ impl PixivClient {
             let status = response.status().as_u16();
             let retry_after = parse_retry_after(response.headers());
             let body = response
-                .text()
+                .bytes()
                 .await
                 .map_err(|error| ApiError::from_reqwest(&error))?;
             Ok::<_, ApiError>((status, retry_after, body))
@@ -235,17 +235,19 @@ impl PixivClient {
         .map_err(|_| ApiError::Network(TransportErrorKind::Other))??;
 
         if !(200..300).contains(&status) {
+            let body_text = String::from_utf8_lossy(&body);
             eprintln!(
                 "[pixiview][api] GET {url_display} -> HTTP {status} (retry_after={retry_after:?}) body={}",
-                body_snippet(&body)
+                body_snippet(&body_text)
             );
-            return Err(classify_http_error(status, retry_after, &body));
+            return Err(classify_http_error(status, retry_after, &body_text));
         }
 
-        serde_json::from_str(&body).map_err(|error| {
+        serde_json::from_slice(&body).map_err(|error| {
+            let body_text = String::from_utf8_lossy(&body);
             eprintln!(
                 "[pixiview][api] GET {url_display} -> JSON decode error: {error} body={}",
-                body_snippet(&body)
+                body_snippet(&body_text)
             );
             ApiError::Decode
         })

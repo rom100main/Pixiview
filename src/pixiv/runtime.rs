@@ -28,8 +28,8 @@ pub fn shared_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, ApiErr
     RUNTIME
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("pixiview-api")
+                .worker_threads(4)
+                .thread_name("pixiview-io")
                 .enable_all()
                 .build()
                 .map_err(|_| ())

@@ -2,8 +2,8 @@
 //! and a shared Tokio runtime that injects the required Pixiv `Referer` header
 //! and maintains a sharded local disk cache for allowlisted `pximg.net` image CDN hosts.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
@@ -18,6 +18,8 @@ use gpui_kit::http_client::{
 };
 use reqwest::redirect;
 use tokio::sync::Semaphore;
+
+use super::runtime::shared_tokio_runtime;
 
 const PIXIV_REFERER: &str = "https://www.pixiv.net/";
 const PIXIV_IMAGE_USER_AGENT: &str = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)";
@@ -179,19 +181,7 @@ fn cache_quota() -> &'static CacheQuota {
 }
 
 fn shared_http_runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
-    static RUNTIME: OnceLock<std::result::Result<tokio::runtime::Runtime, String>> =
-        OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .thread_name("pixiview-http")
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|message| std::io::Error::other(message.clone()))
+    shared_tokio_runtime().map_err(|error| std::io::Error::other(error.to_string()))
 }
 
 fn host_matches_suffix(host: &str, suffix: &str) -> bool {
