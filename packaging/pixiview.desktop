@@ -2,7 +2,7 @@
 Type=Application
 Name=Pixiview
 Comment=A desktop Pixiv explorer and bookmark organizer
-Exec=pixiview
+Exec=pixiview-app
 Icon=pixiview
 StartupWMClass=pixiview
 Terminal=false
