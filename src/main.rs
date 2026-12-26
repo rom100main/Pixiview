@@ -7,6 +7,7 @@ mod auth;
 mod pixiv;
 mod sync;
 mod ui;
+mod update;
 
 use pixiview::db;
 
@@ -88,6 +89,7 @@ fn main() {
         .with_http_client(http_client)
         .run(|cx| {
             gpui_kit::init(cx);
+            update::init(cx);
             ui::init_shortcuts(cx);
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
             // Pixiv Blue (#0096FA) is the product accent; the rest uses semantic dark theme roles.

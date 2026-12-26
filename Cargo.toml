@@ -6,6 +6,7 @@ description = "A desktop Pixiv explorer and bookmark organizer."
 license = "MIT"
 repository = "https://github.com/rom100main/Pixiview"
 publish = false
+default-run = "pixiview-app"
 
 [[bin]]
 name = "pixiview-app"
@@ -37,6 +38,7 @@ signing-identity = "-"
 
 [dependencies]
 base64 = "0.23.1"
+cargo-packager-updater = "0.2.3"
 dirs = "7.0.0"
 futures = "0.3.34"
 getrandom = "0.4.4"
@@ -52,6 +54,7 @@ url = "2.5.9"
 wry = "0.57.4"
 
 [dev-dependencies]
+minisign = "0.10"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros"] }
 

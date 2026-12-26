@@ -94,6 +94,7 @@ pub struct WorkspaceView {
     lightbox_overlay: Entity<LightboxOverlayView>,
     artist: Entity<ArtistProfileView>,
     editor: Entity<BookmarkEditorView>,
+    update_control: Option<Entity<shell::UpdateControl>>,
     global_search_input: Entity<InputState>,
     following_scroll: UniformListScrollHandle,
     keyboard_focus: FocusHandle,
@@ -124,6 +125,8 @@ impl WorkspaceView {
         let artist_sub = cx.subscribe_in(&artist, window, Self::on_nav_event);
         let editor = cx.new(|cx| BookmarkEditorView::new(services.clone(), window, cx));
         let editor_sub = cx.subscribe_in(&editor, window, Self::on_editor_event);
+        let update_control = crate::update::Updater::get(cx)
+            .map(|updater| cx.new(|cx| shell::UpdateControl::new(updater, cx)));
 
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search Pixiv illustrations or artists…")
@@ -143,6 +146,7 @@ impl WorkspaceView {
             lightbox_overlay,
             artist,
             editor,
+            update_control,
             global_search_input,
             following_scroll: UniformListScrollHandle::new(),
             keyboard_focus: cx.focus_handle(),

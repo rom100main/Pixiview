@@ -12,14 +12,16 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::Input,
+    progress::ProgressCircle,
     scroll::Scrollbar,
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, px, rems, uniform_list,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rems,
+    uniform_list,
 };
 
 use super::autocomplete::AUTOCOMPLETE_MAX_VISIBLE;
@@ -30,6 +32,90 @@ use super::keyboard::KeyboardRegion;
 use super::navigation::Page;
 use super::{LEFT_SIDEBAR_PX, WorkspaceView};
 use crate::db::FollowedArtistRow;
+use crate::update::{UpdatePresentation, Updater};
+
+fn download_progress_percent(received: u64, total: u64) -> f32 {
+    let basis_points = u128::from(received.min(total))
+        .saturating_mul(10_000)
+        .checked_div(u128::from(total))
+        .and_then(|value| u16::try_from(value).ok())
+        .unwrap_or(10_000);
+    f32::from(basis_points) / 100.0
+}
+
+/// Renders update progress and actions in the title bar, observing [`Updater`].
+pub(super) struct UpdateControl {
+    updater: Entity<Updater>,
+    _subscription: Subscription,
+}
+
+impl UpdateControl {
+    pub(super) fn new(updater: Entity<Updater>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&updater, |_, _, cx| cx.notify());
+        Self {
+            updater,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for UpdateControl {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const COMPACT_WIDTH_REM: f32 = 68.;
+
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let rem_size: f32 = window.rem_size().into();
+        let compact = viewport_width < rem_size * COMPACT_WIDTH_REM;
+        let button = Button::new("update-control")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Download));
+        let (button, label) = match self.updater.read(cx).presentation() {
+            UpdatePresentation::Hidden => return div().into_any_element(),
+            UpdatePresentation::Downloading { received, total } => {
+                let total = total.filter(|total| *total > 0);
+                let progress = total.map_or(0., |total| download_progress_percent(received, total));
+                (
+                    button.disabled(true).tooltip("Downloading update").icon(
+                        ProgressCircle::new("update-progress")
+                            .size_5()
+                            .value(progress)
+                            .loading(total.is_none())
+                            .accessibility_label("Downloading update")
+                            .child(Icon::new(IconName::Download).size_3()),
+                    ),
+                    "Downloading update",
+                )
+            }
+            UpdatePresentation::Ready { version } => (
+                button.tooltip(format!("Restart to update to {version}")),
+                "Restart to update",
+            ),
+            UpdatePresentation::External { version } => (
+                button.tooltip(format!("Download Pixiview {version}")),
+                "Download update",
+            ),
+            UpdatePresentation::Applying => (
+                button.tooltip("Installing update").disabled(true),
+                "Installing\u{2026}",
+            ),
+        };
+        let button = button
+            .accessibility_label(label)
+            .when(!compact, |button| button.label(label));
+        div()
+            .id("title-bar-update")
+            .flex_shrink_0()
+            .mr_2()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(button.on_click(cx.listener(|this, _, _, cx| {
+                this.updater.update(cx, Updater::activate);
+            })))
+            .into_any_element()
+    }
+}
 
 impl WorkspaceView {
     fn account_controls(&self, cx: &Context<Self>) -> AnyElement {
@@ -146,7 +232,13 @@ impl WorkspaceView {
                                 .child(Input::new(&self.global_search_input).cleanable(true)),
                         ),
                     )
-                    .child(self.account_controls(cx)),
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .children(self.update_control.clone())
+                            .child(self.account_controls(cx)),
+                    ),
             )
     }
 
