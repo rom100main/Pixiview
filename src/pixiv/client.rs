@@ -10,6 +10,7 @@ use reqwest::header::{
 use serde::Deserialize;
 use url::{Host, Url};
 
+use super::auth::OAuthRefreshCoordinator;
 use super::runtime::{AbortOnDrop, shared_tokio_runtime};
 use super::types::{
     AccessToken, ApiError, PhpSessionId, TransportErrorKind, deserialize_null_default,
@@ -142,6 +143,7 @@ pub struct PixivClient {
     pub(super) http: reqwest::Client,
     web_http: reqwest::Client,
     csrf_token: Arc<Mutex<Option<String>>>,
+    pub(super) refresh_coordinator: Arc<OAuthRefreshCoordinator>,
 }
 
 impl PixivClient {
@@ -181,7 +183,14 @@ impl PixivClient {
             http,
             web_http,
             csrf_token: Arc::new(Mutex::new(None)),
+            refresh_coordinator: Arc::new(OAuthRefreshCoordinator::default()),
         })
+    }
+
+    /// Clears in-memory CSRF and singleflight OAuth refresh caches (called on sign-out).
+    pub fn clear_auth_caches(&self) {
+        self.clear_csrf_token();
+        self.refresh_coordinator.invalidate();
     }
 
     pub(super) fn cached_csrf_token(&self) -> Option<String> {

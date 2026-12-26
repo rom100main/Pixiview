@@ -68,7 +68,10 @@ where
 
     if session.needs_refresh() {
         let saved_cookie = session.php_session_id.clone();
-        match client.refresh_session(&session.refresh_token).await {
+        match client
+            .refresh_session_singleflight(&session.access_token, &session.refresh_token)
+            .await
+        {
             Ok(mut fresh) => {
                 if fresh.php_session_id.is_none() {
                     fresh.php_session_id = saved_cookie;
@@ -84,7 +87,10 @@ where
         Ok(value) => (Ok(value), refreshed),
         Err(ApiError::Unauthorized) if refreshed.is_none() => {
             let saved_cookie = session.php_session_id.clone();
-            match client.refresh_session(&session.refresh_token).await {
+            match client
+                .refresh_session_singleflight(&session.access_token, &session.refresh_token)
+                .await
+            {
                 Ok(mut fresh) => {
                     if fresh.php_session_id.is_none() {
                         fresh.php_session_id = saved_cookie;

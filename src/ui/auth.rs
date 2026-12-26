@@ -202,6 +202,7 @@ impl AppServices {
         self.auth.session = None;
         self.auth.restoring = false;
         self.auth.generation.advance();
+        self.client.clear_auth_caches();
         let _ = clear_session();
         cx.emit(AppEvent::SessionUpdated);
 
@@ -245,6 +246,7 @@ impl AppServices {
         self.auth.restoring = false;
         self.auth.status = None;
         self.auth.generation.advance();
+        self.client.clear_auth_caches();
         let _ = clear_session();
         cx.emit(AppEvent::SessionSignedOut);
         self.start_login(window, cx);
