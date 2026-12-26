@@ -66,22 +66,27 @@ jobs:
           - name: macOS Apple Silicon
             os: macos-15
             target: aarch64-apple-darwin
+            platform: macos-aarch64
             formats: app,dmg
           - name: Windows x86_64
             os: windows-2025
             target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
             formats: nsis
           - name: Windows ARM64
             os: windows-11-arm
             target: aarch64-pc-windows-msvc
+            platform: windows-aarch64
             formats: nsis
           - name: Linux x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
             formats: appimage
           - name: Linux ARM64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            platform: linux-aarch64
             formats: appimage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +140,18 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }} --out-dir target/${{ matrix.target }}/release
 
+      - name: Sign updater bundle
+        env:
+          PIXIVIEW_RELEASE_TAG: ${{ github.ref_name }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.PIXIVIEW_UPDATER_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret PIXIVIEW_UPDATER_PRIVATE_KEY"
+            exit 1
+          fi
+          python scripts/updates/sign.py --target ${{ matrix.target }} --platform ${{ matrix.platform }}
+
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -142,8 +159,10 @@ jobs:
           if-no-files-found: error
           path: |
             target/${{ matrix.target }}/release/*.dmg
+            target/${{ matrix.target }}/release/*.app.tar.gz
             target/${{ matrix.target }}/release/*setup.exe
             target/${{ matrix.target }}/release/*.AppImage
+            target/${{ matrix.target }}/release/*.sig
 
   release:
     needs: build
@@ -167,6 +186,18 @@ jobs:
           pattern: pixiview-*
           path: dist
           merge-multiple: true
+
+      - name: Validate signed updater assets
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          python3 scripts/updates/generate_manifest.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --assets dist \
+            --output validated-latest.json
 
       - name: Generate SHA-256 checksums
         run: |

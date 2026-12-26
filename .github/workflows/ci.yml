@@ -43,6 +43,7 @@ jobs:
               - "clippy.toml"
               - "packaging/**"
               - "scripts/install-linux-build-dependencies.sh"
+              - "scripts/updates/public-key.txt"
               - ".github/workflows/ci.yml"
             dependencies:
               - "Cargo.toml"
