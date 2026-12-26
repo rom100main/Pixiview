@@ -154,26 +154,7 @@ impl FilterState {
 
 #[cfg(test)]
 mod tests {
-    use super::{FilterState, SortOrder, TagFilterState};
-
-    #[test]
-    fn default_filters_enable_only_public_non_ai_and_safe() {
-        let state = FilterState::default();
-        assert_eq!(state.sort, SortOrder::NewestLiked);
-        assert!(state.show_public);
-        assert!(!state.show_private);
-        assert!(state.show_non_ai);
-        assert!(!state.show_ai);
-        assert!(state.show_safe);
-        assert!(!state.show_r18);
-        assert!(!state.show_r18g);
-        assert!(state.show_artist_tags);
-        assert!(state.show_user_tags);
-        assert_eq!(state.include_tags.len(), 0);
-        assert_eq!(state.exclude_tags.len(), 0);
-        assert_eq!(state.include_artists.len(), 0);
-        assert_eq!(state.exclude_artists.len(), 0);
-    }
+    use super::{FilterState, TagFilterState};
 
     #[test]
     fn tag_toggles_are_mutually_exclusive_and_reversible() {

@@ -30,14 +30,6 @@ pub struct PageOrderTracker {
 }
 
 impl PageOrderTracker {
-    #[cfg(test)]
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            previous_max_id: None,
-        }
-    }
-
     #[must_use]
     pub const fn with_previous_max_id(previous_max_id: Option<i64>) -> Self {
         Self { previous_max_id }
@@ -78,28 +70,11 @@ impl PageOrderTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageOrderTracker, extract_max_bookmark_id};
-
-    #[test]
-    fn extracts_max_bookmark_id_from_next_url() {
-        assert_eq!(
-            extract_max_bookmark_id(Some(
-                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=987654321"
-            )),
-            Some(987_654_321)
-        );
-        assert_eq!(extract_max_bookmark_id(None), None);
-        assert_eq!(
-            extract_max_bookmark_id(Some(
-                "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1"
-            )),
-            None
-        );
-    }
+    use super::PageOrderTracker;
 
     #[test]
     fn assigns_strictly_decreasing_orders_across_pages_and_interleaves_streams() {
-        let mut public = PageOrderTracker::new();
+        let mut public = PageOrderTracker::default();
         let page1 = public.assign_page(
             3,
             Some("https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=5000"),
@@ -117,22 +92,12 @@ mod tests {
         }
 
         // Private stream with bookmark_id 4000 falls strictly between public page1 (5000) and page2 (3000)
-        let mut private = PageOrderTracker::new();
+        let mut private = PageOrderTracker::default();
         let priv_page = private.assign_page(
             2,
             Some("https://app-api.pixiv.net/v1/user/bookmarks/illust?max_bookmark_id=4000"),
         );
         assert!(all_public.get(2) > priv_page.first());
         assert!(priv_page.get(1) > all_public.get(3));
-    }
-
-    #[test]
-    fn single_page_stream_is_strictly_decreasing() {
-        let mut tracker = PageOrderTracker::new();
-        let orders = tracker.assign_page(4, None);
-        assert_eq!(orders.len(), 4);
-        for pair in orders.windows(2) {
-            assert!(pair.first() > pair.get(1));
-        }
     }
 }

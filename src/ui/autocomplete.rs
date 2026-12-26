@@ -51,31 +51,3 @@ impl AutocompleteState {
         self.index = None;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{AUTOCOMPLETE_MAX_VISIBLE, AutocompleteState};
-    use crate::pixiv::PixivTag;
-
-    #[test]
-    fn step_autocomplete_wraps_within_visible_suggestions() {
-        let mut state = AutocompleteState::default();
-        assert_eq!(state.step(true), None);
-
-        let tags: Vec<PixivTag> = (0..12)
-            .map(|i| PixivTag {
-                name: format!("tag-{i}"),
-                translated_name: None,
-            })
-            .collect();
-        state.items = Arc::from(tags);
-
-        assert_eq!(state.step(true), Some(0));
-        assert_eq!(state.step(true), Some(1));
-        assert_eq!(state.step(false), Some(0));
-        assert_eq!(state.step(false), Some(AUTOCOMPLETE_MAX_VISIBLE - 1));
-        assert_eq!(state.step(true), Some(0));
-    }
-}

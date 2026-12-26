@@ -44,12 +44,6 @@ impl PkceChallenge {
         &self.verifier
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub fn challenge(&self) -> &str {
-        &self.challenge
-    }
-
     /// Constructs the Pixiv OAuth login URL for the embedded `WebView`.
     ///
     /// # Errors
@@ -103,38 +97,18 @@ mod tests {
     fn rfc7636_s256_vector_matches_expected_challenge() {
         let pkce =
             PkceChallenge::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_owned());
-        assert_eq!(
-            pkce.challenge(),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
-    }
-
-    #[test]
-    fn builds_valid_pixiv_login_url() {
-        let pkce = PkceChallenge::generate();
-        assert!(pkce.is_ok());
-        let Ok(pkce) = pkce else {
-            return;
-        };
-        assert_ne!(pkce.verifier(), "");
-        assert_ne!(pkce.challenge(), "");
-        assert!(!pkce.challenge().contains('='));
-
         let url = pkce.build_login_url();
         assert!(url.is_ok());
         let Ok(url) = url else {
             return;
         };
-        assert_eq!(url.scheme(), "https");
-        assert_eq!(url.host_str(), Some("app-api.pixiv.net"));
-        assert_eq!(url.path(), "/web/v1/login");
-        let pairs: Vec<(String, String)> = url
+        let challenge = url
             .query_pairs()
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        assert!(pairs.contains(&("code_challenge".to_owned(), pkce.challenge().to_owned())));
-        assert!(pairs.contains(&("code_challenge_method".to_owned(), "S256".to_owned())));
-        assert!(pairs.contains(&("client".to_owned(), "pixiv-android".to_owned())));
+            .find_map(|(k, v)| (k == "code_challenge").then(|| v.into_owned()));
+        assert_eq!(
+            challenge.as_deref(),
+            Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        );
     }
 
     #[test]

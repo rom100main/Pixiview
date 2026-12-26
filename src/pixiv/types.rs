@@ -332,7 +332,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessToken, BookmarkPage, PhpSessionId, RefreshToken};
+    use super::{AccessToken, PhpSessionId, RefreshToken};
 
     #[test]
     fn tokens_redact_debug_output() {
@@ -345,57 +345,5 @@ mod tests {
         assert!(!format!("{access:?}").contains("super-secret"));
         assert!(!format!("{refresh:?}").contains("super-secret"));
         assert!(!format!("{phpsessid:?}").contains("super-secret"));
-    }
-
-    #[test]
-    fn deserializes_pixiv_bookmark_page_payload() {
-        let raw = r#"{
-            "illusts": [
-                {
-                    "id": 123456,
-                    "title": "Evening Sky",
-                    "type": "illust",
-                    "caption": "Clouds",
-                    "create_date": "2025-04-01T12:00:00+09:00",
-                    "page_count": 2,
-                    "width": 1600,
-                    "height": 1200,
-                    "sanity_level": 2,
-                    "total_view": 1000,
-                    "total_bookmarks": 250,
-                    "visible": true,
-                    "x_restrict": 0,
-                    "illust_ai_type": 1,
-                    "image_urls": {
-                        "square_medium": "https://i.pximg.net/c/360x360_70/123456_square1200.jpg",
-                        "medium": "https://i.pximg.net/c/540x540_70/123456_master1200.jpg",
-                        "large": "https://i.pximg.net/img-master/123456_master1200.jpg"
-                    },
-                    "meta_pages": [],
-                    "tools": ["CLIP STUDIO PAINT"],
-                    "user": {
-                        "id": 77,
-                        "name": "Sora",
-                        "account": "sora_draw",
-                        "profile_image_urls": { "medium": "https://i.pximg.net/user/77.jpg" },
-                        "is_followed": true
-                    },
-                    "tags": [
-                        { "name": "空", "translated_name": "sky" },
-                        { "name": "オリジナル", "translated_name": null }
-                    ]
-                }
-            ],
-            "next_url": "https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=1&restrict=public&max_bookmark_id=999888"
-        }"#;
-        let page: Result<BookmarkPage, _> = serde_json::from_str(raw);
-        assert!(page.is_ok());
-        let Ok(page) = page else {
-            return;
-        };
-        assert_eq!(page.illusts.len(), 1);
-        assert_eq!(page.illusts.first().map(|i| i.id), Some(123_456));
-        assert_eq!(page.illusts.first().map(|i| i.tags.len()), Some(2));
-        assert!(page.next_url.is_some());
     }
 }

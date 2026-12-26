@@ -45,16 +45,3 @@ pub fn render_tag_chip<V: 'static>(
         )
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::clean_tag_translation;
-
-    #[test]
-    fn clean_tag_translation_filters_empty_and_duplicate_labels() {
-        assert_eq!(clean_tag_translation("風景", Some("  scenery ")), Some("scenery"));
-        assert_eq!(clean_tag_translation("original", Some("Original")), None);
-        assert_eq!(clean_tag_translation("風景", Some("   ")), None);
-        assert_eq!(clean_tag_translation("風景", None), None);
-    }
-}

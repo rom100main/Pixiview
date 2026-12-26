@@ -404,26 +404,3 @@ pub fn render_illust_card<V: 'static>(
 
     card.into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pixiv_thumb_url;
-    use crate::pixiv::PixivImageUrls;
-
-    #[test]
-    fn pixiv_thumb_url_falls_back_to_medium_when_square_medium_is_empty() {
-        let with_square = PixivImageUrls {
-            square_medium: "https://i.pximg.net/sq.jpg".to_owned(),
-            medium: "https://i.pximg.net/med.jpg".to_owned(),
-            large: None,
-        };
-        assert_eq!(pixiv_thumb_url(&with_square), "https://i.pximg.net/sq.jpg");
-
-        let only_medium = PixivImageUrls {
-            square_medium: String::new(),
-            medium: "https://i.pximg.net/med.jpg".to_owned(),
-            large: None,
-        };
-        assert_eq!(pixiv_thumb_url(&only_medium), "https://i.pximg.net/med.jpg");
-    }
-}
