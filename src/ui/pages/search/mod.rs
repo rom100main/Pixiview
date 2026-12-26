@@ -382,17 +382,21 @@ impl SearchView {
         self.state.tab = tab;
         if !self.state.query.word.trim().is_empty() {
             match tab {
-                SearchTab::Illustrations
-                    if self.state.raw_illusts.is_empty() && !self.state.illusts.is_busy() =>
-                {
-                    self.run_search_illusts(false, cx);
+                SearchTab::Illustrations => {
+                    if self.state.tag_info.is_none() && !self.state.tag_info_req.is_loading() {
+                        let word = self.state.query.word.clone();
+                        self.load_web_tag_info(&word, cx);
+                    }
+                    if self.state.raw_illusts.is_empty() && !self.state.illusts.is_busy() {
+                        self.run_search_illusts(false, cx);
+                    }
                 }
                 SearchTab::Users
                     if self.state.users.items.is_empty() && !self.state.users.is_busy() =>
                 {
                     self.run_search_users(false, cx);
                 }
-                SearchTab::Illustrations | SearchTab::Users => {}
+                SearchTab::Users => {}
             }
         }
         cx.notify();
@@ -423,17 +427,19 @@ impl SearchView {
             return;
         }
 
-        self.load_web_tag_info(&trimmed, cx);
         match self.state.tab {
             SearchTab::Illustrations => {
                 self.state.users.items = Arc::from([]);
                 self.state.users.next_url = None;
+                self.load_web_tag_info(&trimmed, cx);
                 self.run_search_illusts(false, cx);
             }
             SearchTab::Users => {
                 self.state.raw_illusts.clear();
                 self.state.illusts.items = Arc::from([]);
                 self.state.illusts.next_url = None;
+                self.state.tag_info = None;
+                self.state.tag_info_req.clear();
                 self.run_search_users(false, cx);
             }
         }

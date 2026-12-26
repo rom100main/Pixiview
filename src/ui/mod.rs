@@ -451,9 +451,11 @@ impl WorkspaceView {
                     });
                 }
             }
-            Page::IllustDetail(illust_id) => self
-                .detail
-                .update(cx, |detail, cx| detail.load_illust(illust_id, cx)),
+            Page::IllustDetail(illust_id) => {
+                let cached = self.find_cached_illust(illust_id, cx);
+                self.detail
+                    .update(cx, |detail, cx| detail.load_illust(illust_id, cached, cx));
+            }
             Page::Artist(artist_id) => self
                 .artist
                 .update(cx, |artist, cx| artist.load_artist(artist_id, cx)),

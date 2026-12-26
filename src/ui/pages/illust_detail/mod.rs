@@ -454,7 +454,12 @@ impl IllustDetailView {
         }
     }
 
-    pub fn load_illust(&mut self, illust_id: i64, cx: &mut Context<Self>) {
+    pub fn load_illust(
+        &mut self,
+        illust_id: i64,
+        cached: Option<PixivIllust>,
+        cx: &mut Context<Self>,
+    ) {
         self.state.neighbors = select_list_neighbors(&self.state.context_list, illust_id);
         if self.state.illust_id == Some(illust_id)
             && (self.state.illust.is_some() || self.state.detail_req.is_loading())
@@ -470,10 +475,38 @@ impl IllustDetailView {
         };
 
         let (generation, comments_gen, related_gen) = self.state.reset_for_load(illust_id);
-        cx.notify();
 
         let session_for_comments = session.clone();
         let session_for_related = session.clone();
+
+        if let Some(illust) = cached {
+            let page_urls = extract_illust_page_urls(&illust);
+            if !page_urls.is_empty() {
+                self.state.page_urls = Arc::from(page_urls);
+                self.state.illust = Some(illust);
+                self.state.detail_req.finish_ok();
+                cx.notify();
+                self.spawn_comments_fetch(
+                    session_for_comments,
+                    illust_id,
+                    None,
+                    comments_gen,
+                    false,
+                    cx,
+                );
+                self.spawn_related_fetch(
+                    session_for_related,
+                    illust_id,
+                    None,
+                    related_gen,
+                    false,
+                    cx,
+                );
+                return;
+            }
+        }
+
+        cx.notify();
         self.state.detail_req.task = Some(cx.spawn(async move |this, cx| {
             let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
                 let client = client.clone();

@@ -310,14 +310,26 @@ impl BookmarkEditorView {
                     } else {
                         client.illust_detail(&token, illust_id).await?
                     };
-                    if add_if_unbookmarked {
+                    let detail = if add_if_unbookmarked {
                         let restrict = auto_bookmark_restrict(&illust);
                         let auto_tags = select_auto_bookmark_tags(&illust);
                         client
                             .add_bookmark(&token, illust_id, restrict, &auto_tags)
                             .await?;
-                    }
-                    let detail = client.illust_bookmark_detail(&token, illust_id).await?;
+                        crate::pixiv::BookmarkDetail {
+                            is_bookmarked: true,
+                            restrict,
+                            tags: auto_tags
+                                .into_iter()
+                                .map(|name| crate::pixiv::BookmarkDetailTag {
+                                    name,
+                                    is_registered: true,
+                                })
+                                .collect(),
+                        }
+                    } else {
+                        client.illust_bookmark_detail(&token, illust_id).await?
+                    };
                     Ok((illust, detail))
                 }
             })
