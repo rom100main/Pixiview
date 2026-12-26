@@ -1,5 +1,1 @@
-# Base64-encoded minisign public key used to verify Pixiview release updates.
-# Generate a dedicated keypair with:
-#   cargo packager signer generate --write-keys ~/.config/pixiview-updater/key
-# Then paste the single-line base64 contents of the `.pub` file below, and store
-# the private key contents in the `PIXIVIEW_UPDATER_PRIVATE_KEY` GitHub Actions secret.
+dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVDNzVFNUNGOTQ0QkJCQTgKUldTb3UwdVV6K1YxWEJTTXJwNTdvWE9NWUlMWWdqV21xakw3QUxhRDdtcDc1NjhyckFhZEZ2cDEK
