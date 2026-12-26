@@ -3,9 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, StyledExt};
-use gpui_kit::component::{
-    ActiveTheme, Sizable, alert::Alert, button::Button, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Sizable, alert::Alert, button::Button, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Window, div,

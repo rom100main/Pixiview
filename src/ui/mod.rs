@@ -24,7 +24,6 @@ use gpui_kit::{
 };
 
 use self::autocomplete::{AUTOCOMPLETE_DEBOUNCE, AutocompleteState};
-use self::remote_feed::{FeedKind, fetch_with_session_refresh};
 use self::events::{AppEvent, NavEvent};
 use self::favorites_panel::{BookmarkEditorEvent, BookmarkEditorView};
 use self::keyboard::KeyboardNavigation;
@@ -34,6 +33,7 @@ use self::pages::bookmarks::BookmarksView;
 use self::pages::feeds::FeedsView;
 use self::pages::illust_detail::{ContextIllustItem, IllustDetailView, LightboxOverlayView};
 use self::pages::search::SearchView;
+use self::remote_feed::{FeedKind, fetch_with_session_refresh};
 use self::services::AppServices;
 use crate::db::BookmarkStore;
 use crate::pixiv::{PixivClient, PixivIllust};
@@ -258,7 +258,14 @@ impl WorkspaceView {
             .or_else(|| self.feeds.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.search.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.artist.read(cx).find_cached_illust(illust_id))
-            .or_else(|| self.services.read(cx).read_cache.illusts.get(&illust_id).cloned())
+            .or_else(|| {
+                self.services
+                    .read(cx)
+                    .read_cache
+                    .illusts
+                    .get(&illust_id)
+                    .cloned()
+            })
     }
 
     fn capture_detail_context_for_active_page(
@@ -290,11 +297,7 @@ impl WorkspaceView {
         self.navigate_to_with_detail_context(Page::IllustDetail(illust_id), next_context, cx);
     }
 
-    pub(in crate::ui) fn open_bookmark_editor_by_id(
-        &self,
-        illust_id: i64,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::ui) fn open_bookmark_editor_by_id(&self, illust_id: i64, cx: &mut Context<Self>) {
         let cached = self.find_cached_illust(illust_id, cx);
         self.editor
             .update(cx, |editor, cx| editor.load(illust_id, cached, false, cx));
@@ -387,8 +390,9 @@ impl WorkspaceView {
     }
 
     pub fn restore_saved_session(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        self.services
-            .update(cx, |services, cx| services.restore_saved_session(window, cx))
+        self.services.update(cx, |services, cx| {
+            services.restore_saved_session(window, cx)
+        })
     }
 
     pub fn start_login(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,7 +434,8 @@ impl WorkspaceView {
         let snapshot = self.current_snapshot(cx);
         self.nav.history.push(snapshot);
         if let Some(list) = detail_context {
-            self.detail.update(cx, |detail, _| detail.set_context_list(list));
+            self.detail
+                .update(cx, |detail, _| detail.set_context_list(list));
         }
         self.nav.page = page;
         self.on_page_entered(cx);

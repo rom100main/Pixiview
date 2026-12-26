@@ -10,13 +10,13 @@ use self::state::step_matching_index;
 pub use self::state::{ContentLayout, KeyboardNavigation, KeyboardRegion, RegionLayout};
 use crate::pixiv::{BookmarkRestrict, FollowRestrict, PixivIllust, RankingMode};
 use crate::ui::WorkspaceView;
-use crate::ui::remote_feed::FeedKind;
 use crate::ui::favorites_panel::{BookmarkEditorView, EditorTagRow};
 use crate::ui::navigation::Page;
 use crate::ui::pages::artist_profile::ArtistTab;
 use crate::ui::pages::illust_detail::IllustDetailView;
 use crate::ui::pages::search::SearchTab;
 use crate::ui::projection::GRID_COLUMNS;
+use crate::ui::remote_feed::FeedKind;
 
 const DETAIL_SCROLL_STEP_PX: f32 = 180.0;
 const PAGE_JUMP_ROWS: usize = 4;
@@ -212,12 +212,15 @@ impl WorkspaceView {
             .update(cx, |bm, cx| bm.set_focused_index(bookmarks_focused, cx));
         self.feeds
             .update(cx, |feeds, cx| feeds.set_focused_index(feeds_focused, cx));
-        self.search
-            .update(cx, |search, cx| search.set_focused_index(search_focused, cx));
-        self.artist
-            .update(cx, |artist, cx| artist.set_focused_index(artist_focused, cx));
-        self.detail
-            .update(cx, |detail, cx| detail.set_focused_index(detail_focused, cx));
+        self.search.update(cx, |search, cx| {
+            search.set_focused_index(search_focused, cx)
+        });
+        self.artist.update(cx, |artist, cx| {
+            artist.set_focused_index(artist_focused, cx)
+        });
+        self.detail.update(cx, |detail, cx| {
+            detail.set_focused_index(detail_focused, cx)
+        });
     }
 
     pub(in crate::ui) fn on_workspace_key_down(
@@ -299,11 +302,7 @@ impl WorkspaceView {
             }
             "enter" => {
                 if let Some(ix) = self.autocomplete.index
-                    && let Some(tag_name) = self
-                        .autocomplete
-                        .items
-                        .get(ix)
-                        .map(|t| t.name.clone())
+                    && let Some(tag_name) = self.autocomplete.items.get(ix).map(|t| t.name.clone())
                 {
                     cx.stop_propagation();
                     self.autocomplete.dismiss();
@@ -549,9 +548,9 @@ impl WorkspaceView {
     }
 
     fn handle_move_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .keyboard
-            .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout(cx))
+        if let Some(index) =
+            self.keyboard
+                .move_by_page(down, PAGE_JUMP_ROWS, self.region_layout(cx))
         {
             if self.keyboard.region() == KeyboardRegion::Favorites {
                 let snapped = {
@@ -729,9 +728,7 @@ impl WorkspaceView {
                         }
                     }
                     Page::Search if self.search.read(cx).tab() == SearchTab::Users => {
-                        if let Some(uid) =
-                            self.search.read(cx).user_at(index).map(|u| u.user.id)
-                        {
+                        if let Some(uid) = self.search.read(cx).user_at(index).map(|u| u.user.id) {
                             self.navigate_to(Page::Artist(uid), cx);
                         }
                     }
@@ -793,12 +790,13 @@ impl WorkspaceView {
                 if !self.keyboard.is_visible() {
                     return;
                 }
-                let tag_name = self.keyboard.cursor(KeyboardRegion::Favorites).and_then(|ix| {
-                    match self.editor.read(cx).rows().get(ix) {
+                let tag_name = self
+                    .keyboard
+                    .cursor(KeyboardRegion::Favorites)
+                    .and_then(|ix| match self.editor.read(cx).rows().get(ix) {
                         Some(EditorTagRow::Tag { name, .. }) => Some(name.clone()),
                         _ => None,
-                    }
-                });
+                    });
                 if let Some(tag_name) = tag_name {
                     self.editor
                         .update(cx, |editor, cx| editor.toggle_tag(&tag_name, cx));
@@ -842,8 +840,7 @@ impl WorkspaceView {
         if self.keyboard.region() == KeyboardRegion::Favorites
             && self.editor.read(cx).is_bookmarked()
         {
-            self.editor
-                .update(cx, BookmarkEditorView::remove_bookmark);
+            self.editor.update(cx, BookmarkEditorView::remove_bookmark);
             window.focus(&self.keyboard_focus, cx);
         }
     }

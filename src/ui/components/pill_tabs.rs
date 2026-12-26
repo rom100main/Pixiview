@@ -70,7 +70,10 @@ pub fn render_pill_tabs<V: 'static, T: Copy + 'static>(
     on_select: fn(&mut V, T, &mut Window, &mut Context<V>),
     cx: &Context<V>,
 ) -> AnyElement {
-    let mut row = h_flex().items_center().when(wrap, |r| r.w_full().flex_wrap().gap_1p5()).when(!wrap, Styled::gap_1);
+    let mut row = h_flex()
+        .items_center()
+        .when(wrap, |r| r.w_full().flex_wrap().gap_1p5())
+        .when(!wrap, Styled::gap_1);
     for tab in tabs {
         row = row.child(render_pill_tab(tab, on_select, cx));
     }

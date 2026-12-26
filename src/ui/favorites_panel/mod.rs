@@ -15,8 +15,8 @@ use self::tags::{auto_bookmark_restrict, build_editor_tag_rows, select_auto_book
 use crate::pixiv::{BookmarkRestrict, PixivIllust, run_on_tokio};
 use crate::sync::illust_to_upsert;
 use crate::ui::async_state::AsyncSlot;
-use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::events::AppEvent;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::services::AppServices;
 
 /// Outbound navigation and focus requests emitted by [`BookmarkEditorView`].
@@ -135,13 +135,8 @@ async fn persist_new_bookmark_to_store(
 
 impl BookmarkEditorView {
     #[must_use]
-    pub fn new(
-        services: Entity<AppServices>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let tag_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
+    pub fn new(services: Entity<AppServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter or add tag…"));
         let tag_sub = cx.subscribe_in(&tag_input, window, Self::on_tag_input_event);
         let services_sub = cx.subscribe(&services, |this, services, event, cx| {
             this.on_app_event(&services, event, cx);
@@ -205,10 +200,7 @@ impl BookmarkEditorView {
         }
     }
 
-    pub(super) fn on_filter_key_down(
-        event: &KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn on_filter_key_down(event: &KeyDownEvent, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         if mods.control || mods.platform || mods.alt {
             return;
@@ -245,7 +237,9 @@ impl BookmarkEditorView {
     }
 
     pub fn reveal_row(&self, ix: usize) {
-        self.state.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        self.state
+            .scroll
+            .scroll_to_item(ix, ScrollStrategy::Nearest);
     }
 
     /// Appends a printable character to the tag filter input when typing directly in Favorites.
@@ -256,11 +250,7 @@ impl BookmarkEditorView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.state.illust.is_none()
-            || self
-                .tag_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+            || self.tag_input.read(cx).focus_handle(cx).is_focused(window)
         {
             return false;
         }
@@ -389,7 +379,8 @@ impl BookmarkEditorView {
                 self.state.load_req.finish_ok();
                 self.state.rebuild_rows();
                 if add_if_unbookmarked {
-                    self.services.update(cx, |s, cx| s.schedule_index_reload(cx));
+                    self.services
+                        .update(cx, |s, cx| s.schedule_index_reload(cx));
                 }
             }
             Err(error) if error.requires_reauth() => {
@@ -604,7 +595,8 @@ impl BookmarkEditorView {
         match result {
             Ok(()) => {
                 self.state.save_req.finish_ok();
-                self.services.update(cx, |s, cx| s.schedule_index_reload(cx));
+                self.services
+                    .update(cx, |s, cx| s.schedule_index_reload(cx));
             }
             Err(error) if error.requires_reauth() => {
                 self.state.save_req.finish_ok();

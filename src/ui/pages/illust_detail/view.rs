@@ -416,12 +416,14 @@ impl IllustDetailView {
         if is_current {
             tile = tile.child(div().absolute().inset_0().bg(black().opacity(0.5)));
         } else {
-            tile = tile.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(NavEvent::OpenPage {
-                    page: Page::IllustDetail(target_id),
-                    detail_context: None,
-                });
-            }));
+            tile = tile
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(NavEvent::OpenPage {
+                        page: Page::IllustDetail(target_id),
+                        detail_context: None,
+                    });
+                }));
         }
         tile.into_any_element()
     }

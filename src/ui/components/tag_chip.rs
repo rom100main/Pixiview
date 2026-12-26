@@ -1,7 +1,9 @@
 //! Shared clickable tag chip displaying `#tag` with optional greyed English translation.
 use gpui_kit::component::{ActiveTheme, Sizable, button::Button, h_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div,
+};
 
 /// Trims `translated` and returns `None` when it is empty or duplicates `name` (case-insensitively).
 #[must_use]

@@ -548,7 +548,14 @@ impl IllustDetailView {
             });
         }));
 
-        self.spawn_comments_fetch(session_for_comments, illust_id, None, comments_gen, false, cx);
+        self.spawn_comments_fetch(
+            session_for_comments,
+            illust_id,
+            None,
+            comments_gen,
+            false,
+            cx,
+        );
         self.spawn_related_fetch(session_for_related, illust_id, None, related_gen, false, cx);
     }
 
@@ -668,10 +675,7 @@ impl IllustDetailView {
         }
         let (cookie, client) = {
             let services = self.services.read(cx);
-            let Some(cookie) = services
-                .session()
-                .and_then(|s| s.php_session_id.clone())
-            else {
+            let Some(cookie) = services.session().and_then(|s| s.php_session_id.clone()) else {
                 return;
             };
             (cookie, services.client.clone())

@@ -134,11 +134,7 @@ impl SearchView {
     pub(super) const ARTIST_ROW_ACTIONS: ArtistRowActions<Self> = ArtistRowActions::for_host();
 
     #[must_use]
-    pub fn new(
-        services: Entity<AppServices>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(services: Entity<AppServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let services_sub = cx.subscribe(&services, Self::on_app_event);
         let (controls, mut subscriptions) = SearchControls::new(window, cx);
         subscriptions.push(services_sub);
@@ -319,7 +315,9 @@ impl SearchView {
                             .collect::<Vec<_>>(),
                     ))
                 } else {
-                    Some(ContextIllustItem::list_from_remote(&self.state.illusts.items))
+                    Some(ContextIllustItem::list_from_remote(
+                        &self.state.illusts.items,
+                    ))
                 }
             }
             SearchTab::Users => self
@@ -452,9 +450,7 @@ impl SearchView {
             (
                 services.read_cache.tag_info.get(&cache_key).cloned(),
                 services.client.clone(),
-                services
-                    .session()
-                    .and_then(|s| s.php_session_id.clone()),
+                services.session().and_then(|s| s.php_session_id.clone()),
             )
         };
         if let Some(info) = cached {

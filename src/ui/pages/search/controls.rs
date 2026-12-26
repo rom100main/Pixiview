@@ -207,8 +207,7 @@ impl SearchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pop) =
-            resolve_select_confirm(PopularityTag::ALL, PopularityTag::label, event)
+        if let Some(pop) = resolve_select_confirm(PopularityTag::ALL, PopularityTag::label, event)
             && self.state.query.popularity != pop
         {
             self.state.query.popularity = pop;
@@ -244,12 +243,7 @@ impl SearchView {
             .read(cx)
             .value()
             .to_string();
-        self.state.query.custom_end = self
-            .controls
-            .custom_end_input
-            .read(cx)
-            .value()
-            .to_string();
+        self.state.query.custom_end = self.controls.custom_end_input.read(cx).value().to_string();
         if matches!(event, InputEvent::PressEnter { .. }) {
             self.run_search_illusts(false, cx);
         }

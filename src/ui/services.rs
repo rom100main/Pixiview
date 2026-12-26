@@ -117,7 +117,12 @@ impl AppServices {
 
     /// Broadcasts a bookmark add/remove mutation to all subscribed views and patches the
     /// cached illustration payload if present.
-    pub fn notify_bookmark_mutated(&mut self, illust_id: i64, bookmarked: bool, cx: &mut Context<Self>) {
+    pub fn notify_bookmark_mutated(
+        &mut self,
+        illust_id: i64,
+        bookmarked: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(illust) = self.read_cache.illusts.get_mut(&illust_id) {
             illust.is_bookmarked = bookmarked;
         }

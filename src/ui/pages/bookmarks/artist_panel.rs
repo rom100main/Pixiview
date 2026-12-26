@@ -74,16 +74,22 @@ impl BookmarksView {
         let chips = render_active_filter_chips(
             "active-artist-chips-bar",
             "artist",
-            self.filter.include_artists.iter().map(|&user_id| FacetChip {
-                id: SharedString::from(format!("active-artist-inc-{user_id}")),
-                key: user_id,
-                full_label: self.artist_chip_label(user_id, cx),
-            }),
-            self.filter.exclude_artists.iter().map(|&user_id| FacetChip {
-                id: SharedString::from(format!("active-artist-exc-{user_id}")),
-                key: user_id,
-                full_label: self.artist_chip_label(user_id, cx),
-            }),
+            self.filter
+                .include_artists
+                .iter()
+                .map(|&user_id| FacetChip {
+                    id: SharedString::from(format!("active-artist-inc-{user_id}")),
+                    key: user_id,
+                    full_label: self.artist_chip_label(user_id, cx),
+                }),
+            self.filter
+                .exclude_artists
+                .iter()
+                .map(|&user_id| FacetChip {
+                    id: SharedString::from(format!("active-artist-exc-{user_id}")),
+                    key: user_id,
+                    full_label: self.artist_chip_label(user_id, cx),
+                }),
             |this, &user_id, cx| this.toggle_include_artist(user_id, cx),
             |this, &user_id, cx| this.toggle_exclude_artist(user_id, cx),
             cx,

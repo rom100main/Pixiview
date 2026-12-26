@@ -213,7 +213,12 @@ impl IllustDetailView {
                         .px_4()
                         .child(Self::render_comment_item(comment, cx))
                         .into_any_element();
-                    wrap_load_more_footer(content, is_last, this.state.comments.is_loading_more(), cx)
+                    wrap_load_more_footer(
+                        content,
+                        is_last,
+                        this.state.comments.is_loading_more(),
+                        cx,
+                    )
                 },
                 cx,
             ))

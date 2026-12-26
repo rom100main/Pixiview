@@ -641,8 +641,10 @@ impl HttpClient for PixivHttpClient {
                 .body(request_bytes);
 
             if let (Some(root), Some(path)) = (cache_root, cache_path) {
-                return fetch_image_singleflight(runtime, in_flight, semaphore, request, root, path)
-                    .await;
+                return fetch_image_singleflight(
+                    runtime, in_flight, semaphore, request, root, path,
+                )
+                .await;
             }
 
             let response = runtime.spawn(request.send()).await??;

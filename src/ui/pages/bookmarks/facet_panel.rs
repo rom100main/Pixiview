@@ -194,7 +194,11 @@ pub(super) fn render_facet_row(
 pub(super) fn render_facet_panel(
     spec: &FacetPanelSpec<'_>,
     chips: AnyElement,
-    render_rows: impl Fn(&mut BookmarksView, Range<usize>, &mut Context<BookmarksView>) -> Vec<AnyElement>
+    render_rows: impl Fn(
+        &mut BookmarksView,
+        Range<usize>,
+        &mut Context<BookmarksView>,
+    ) -> Vec<AnyElement>
     + 'static,
     cx: &Context<BookmarksView>,
 ) -> AnyElement {
@@ -232,29 +236,25 @@ pub(super) fn render_facet_panel(
         .min_w_0()
         .gap_2()
         .child(
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(chips)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(spec.search_input).cleanable(true)),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("{} {}", spec.count, spec.plural_noun)),
-                        ),
-                ),
+            v_flex().w_full().gap_1().child(chips).child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(spec.search_input).cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} {}", spec.count, spec.plural_noun)),
+                    ),
+            ),
         )
         .child(
             div()

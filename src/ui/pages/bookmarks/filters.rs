@@ -39,18 +39,72 @@ impl BookmarksView {
             .flex_wrap()
             .items_center()
             .gap_4()
-            .child(Self::filter_checkbox("filter-public", "Public", f.show_public, |s, v| s.show_public = v, cx))
-            .child(Self::filter_checkbox("filter-private", "Private", f.show_private, |s, v| s.show_private = v, cx))
+            .child(Self::filter_checkbox(
+                "filter-public",
+                "Public",
+                f.show_public,
+                |s, v| s.show_public = v,
+                cx,
+            ))
+            .child(Self::filter_checkbox(
+                "filter-private",
+                "Private",
+                f.show_private,
+                |s, v| s.show_private = v,
+                cx,
+            ))
             .child(Self::filter_divider(cx))
-            .child(Self::filter_checkbox("filter-non-ai", "Non-AI", f.show_non_ai, |s, v| s.show_non_ai = v, cx))
-            .child(Self::filter_checkbox("filter-ai", "AI", f.show_ai, |s, v| s.show_ai = v, cx))
+            .child(Self::filter_checkbox(
+                "filter-non-ai",
+                "Non-AI",
+                f.show_non_ai,
+                |s, v| s.show_non_ai = v,
+                cx,
+            ))
+            .child(Self::filter_checkbox(
+                "filter-ai",
+                "AI",
+                f.show_ai,
+                |s, v| s.show_ai = v,
+                cx,
+            ))
             .child(Self::filter_divider(cx))
-            .child(Self::filter_checkbox("filter-safe", "Safe", f.show_safe, |s, v| s.show_safe = v, cx))
-            .child(Self::filter_checkbox("filter-r18", "R-18", f.show_r18, |s, v| s.show_r18 = v, cx))
-            .child(Self::filter_checkbox("filter-r18g", "R-18G", f.show_r18g, |s, v| s.show_r18g = v, cx))
+            .child(Self::filter_checkbox(
+                "filter-safe",
+                "Safe",
+                f.show_safe,
+                |s, v| s.show_safe = v,
+                cx,
+            ))
+            .child(Self::filter_checkbox(
+                "filter-r18",
+                "R-18",
+                f.show_r18,
+                |s, v| s.show_r18 = v,
+                cx,
+            ))
+            .child(Self::filter_checkbox(
+                "filter-r18g",
+                "R-18G",
+                f.show_r18g,
+                |s, v| s.show_r18g = v,
+                cx,
+            ))
             .child(Self::filter_divider(cx))
-            .child(Self::filter_checkbox("filter-artist-tags", "Artist tags", f.show_artist_tags, |s, v| s.show_artist_tags = v, cx))
-            .child(Self::filter_checkbox("filter-user-tags", "User tags", f.show_user_tags, |s, v| s.show_user_tags = v, cx))
+            .child(Self::filter_checkbox(
+                "filter-artist-tags",
+                "Artist tags",
+                f.show_artist_tags,
+                |s, v| s.show_artist_tags = v,
+                cx,
+            ))
+            .child(Self::filter_checkbox(
+                "filter-user-tags",
+                "User tags",
+                f.show_user_tags,
+                |s, v| s.show_user_tags = v,
+                cx,
+            ))
             .into_any_element()
     }
 }

@@ -11,11 +11,11 @@ use crate::pixiv::{
 use crate::ui::async_state::{AsyncSlot, PaginatedList};
 use crate::ui::components::artist_row::{ArtistRowActions, ArtistRowHost};
 use crate::ui::components::illust_card::{CardActions, IllustCardHost};
-use crate::ui::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
 use crate::ui::events::{AppEvent, NavEvent};
 use crate::ui::keyboard::ContentLayout;
 use crate::ui::pages::illust_detail::ContextIllustItem;
 use crate::ui::projection::GRID_COLUMNS;
+use crate::ui::remote_feed::{RemoteFeedState, fetch_with_session_refresh};
 use crate::ui::services::AppServices;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

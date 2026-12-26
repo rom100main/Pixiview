@@ -92,11 +92,7 @@ impl BookmarksView {
     const CARD_ACTIONS: CardActions<Self> = CardActions::for_host();
 
     #[must_use]
-    pub fn new(
-        services: Entity<AppServices>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(services: Entity<AppServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search bookmarks (title, artist, caption, tags)…")
@@ -473,7 +469,10 @@ impl BookmarksView {
                     .enumerate()
                     .filter_map(|(offset, &illust_idx)| {
                         let illust = index.illust(illust_idx)?;
-                        Some((start_idx.saturating_add(offset), CardData::from_local(illust)))
+                        Some((
+                            start_idx.saturating_add(offset),
+                            CardData::from_local(illust),
+                        ))
                     })
                     .collect()
             });

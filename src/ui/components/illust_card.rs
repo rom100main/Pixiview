@@ -271,7 +271,9 @@ fn render_image_badges<V: 'static>(data: &CardData, cx: &Context<V>) -> AnyEleme
         .top_1p5()
         .right_1p5()
         .gap_1()
-        .when(data.is_ai, |badges| badges.child(render_ai_badge(false, cx)))
+        .when(data.is_ai, |badges| {
+            badges.child(render_ai_badge(false, cx))
+        })
         .when(data.x_restrict > 0, |badges| {
             badges.child(render_x_restrict_badge(data.x_restrict, false, cx))
         })
@@ -393,7 +395,10 @@ pub fn render_illust_card<V: 'static>(
         && let (Some(artist_id), Some(artist_name)) = (data.artist_id, data.artist_name.as_deref())
     {
         card = card.child(render_artist_chip(
-            SharedString::from(format!("{}-artist-{illust_id}-{artist_id}", options.id_prefix)),
+            SharedString::from(format!(
+                "{}-artist-{illust_id}-{artist_id}",
+                options.id_prefix
+            )),
             artist_id,
             artist_name,
             data.artist_avatar_url.as_deref(),

@@ -186,26 +186,26 @@ impl WorkspaceView {
                                     artist.profile_image_url.as_deref(),
                                     rems(1.3),
                                 ))
-                                    .child(
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_sm()
+                                        .child(artist.name.clone()),
+                                )
+                                .when(artist.bookmark_count > 0, |row| {
+                                    row.child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_sm()
-                                            .child(artist.name.clone()),
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(artist.bookmark_count.to_string()),
                                     )
-                                    .when(artist.bookmark_count > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(artist.bookmark_count.to_string()),
-                                        )
-                                    }),
-                            ),
-                    ),
+                                }),
+                        ),
+                ),
             )
             .into_any_element()
     }
@@ -230,23 +230,23 @@ impl WorkspaceView {
             side = side.child(
                 focus_row_frame(focused, cx).child(
                     Button::new(SharedString::from(format!("nav-{label}")))
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .selected(active)
-                            .accessibility_label(*label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.navigate_to(target.clone(), cx);
-                            }))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(Icon::new(*icon).small())
-                                    .child(*label),
-                            ),
-                    ),
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .selected(active)
+                        .accessibility_label(*label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate_to(target.clone(), cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2p5()
+                                .child(Icon::new(*icon).small())
+                                .child(*label),
+                        ),
+                ),
             );
         }
 
@@ -492,8 +492,8 @@ impl WorkspaceView {
         {
             let name = tag.name.clone();
             let is_selected = self.autocomplete.index == Some(ix);
-            let translated = clean_tag_translation(&name, tag.translated_name.as_deref())
-                .map(ToOwned::to_owned);
+            let translated =
+                clean_tag_translation(&name, tag.translated_name.as_deref()).map(ToOwned::to_owned);
             list_box = list_box.child(Self::render_autocomplete_row(
                 ix,
                 name,
