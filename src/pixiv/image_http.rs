@@ -1,23 +1,24 @@
 //! GPUI `HttpClient` backed by `reqwest`
 //! and a shared Tokio runtime that injects the required Pixiv `Referer` header
 //! and maintains a sharded local disk cache for allowlisted `pximg.net` image CDN hosts.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
-use futures::{AsyncReadExt as _, FutureExt as _, TryStreamExt as _};
+use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, TryStreamExt as _};
 use gpui_kit::Result;
 use gpui_kit::http_client::{
     AsyncBody, HttpClient, RedirectPolicy, Request, Response, Url,
     http::{
-        HeaderValue, Method, StatusCode, Uri,
+        HeaderMap, HeaderValue, Method, StatusCode, Uri, Version,
         header::{CONTENT_TYPE, REFERER, USER_AGENT},
     },
 };
 use reqwest::redirect;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use super::runtime::shared_tokio_runtime;
 
@@ -28,6 +29,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const SHARD_DIVISOR: u64 = 1_000_000;
 const MAX_CONCURRENT_IMAGE_FETCHES: usize = 20;
+const SAVE_DOWNLOAD_CONCURRENCY: usize = 4;
 const MAX_CACHE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 const CACHE_EVICT_BYTES: u64 = 500 * 1024 * 1024;
 
@@ -312,9 +314,78 @@ pub fn download_filename_for_url(raw_url: &str, illust_id: i64, page_index: usiz
     format!("{illust_id}_p{page_index}.jpg")
 }
 
+fn shared_download_client() -> std::result::Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(READ_TIMEOUT)
+                .redirect(redirect::Policy::limited(10))
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+async fn save_single_image(
+    client: reqwest::Client,
+    downloads_dir: Arc<PathBuf>,
+    cache_dir: Option<Arc<PathBuf>>,
+    illust_id: i64,
+    index: usize,
+    raw_url: String,
+) -> std::result::Result<(), String> {
+    let uri = raw_url
+        .parse::<Uri>()
+        .map_err(|_| format!("Invalid image URL: {raw_url}"))?;
+    if !is_pixiv_image_uri(&uri) {
+        return Err("Refused to download non-Pixiv image URL.".to_owned());
+    }
+
+    let cached_path = cache_dir
+        .as_deref()
+        .and_then(|dir| cache_path_for_uri(dir, &uri));
+    let bytes = if let Some(ref path) = cached_path
+        && let Ok(cached) = tokio::fs::read(path).await
+        && !cached.is_empty()
+    {
+        cached
+    } else {
+        let resp = client
+            .get(&raw_url)
+            .header(REFERER, PIXIV_REFERER)
+            .header(USER_AGENT, PIXIV_IMAGE_USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download image: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Pixiv image CDN returned HTTP {}", resp.status()));
+        }
+        let data = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read image bytes: {e}"))?
+            .to_vec();
+        if let (Some(root), Some(path)) = (cache_dir.as_deref(), cached_path.as_deref())
+            && !data.is_empty()
+        {
+            write_cache_atomic(root, path, &data).await;
+        }
+        data
+    };
+
+    let filename = download_filename_for_url(&raw_url, illust_id, index);
+    let target_path = downloads_dir.join(filename);
+    tokio::fs::write(&target_path, &bytes)
+        .await
+        .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))
+}
+
 /// Saves all full-resolution `urls` of an illustration into the user's Downloads folder.
 /// Reuses already-cached full-resolution files from Pixiview's local cache when present,
-/// otherwise fetches them from `*.pximg.net` with the required Pixiv `Referer` header.
+/// otherwise fetches them from `*.pximg.net` with a pooled client and bounded concurrency.
 ///
 /// # Errors
 /// Returns a human-readable error message if the Downloads folder cannot be resolved,
@@ -326,85 +397,159 @@ pub async fn save_pixiv_images_to_downloads(
     if urls.is_empty() {
         return Err("No image URL available to save.".to_owned());
     }
-    let downloads_dir =
-        dirs::download_dir().ok_or_else(|| "Could not locate your Downloads folder.".to_owned())?;
+    let downloads_dir = Arc::new(
+        dirs::download_dir().ok_or_else(|| "Could not locate your Downloads folder.".to_owned())?,
+    );
+    let client = shared_download_client()?.clone();
+    let total = urls.len();
 
     let runtime = shared_http_runtime().map_err(|e| format!("HTTP runtime error: {e}"))?;
     runtime
         .spawn(async move {
-            tokio::fs::create_dir_all(&downloads_dir)
+            tokio::fs::create_dir_all(downloads_dir.as_ref())
                 .await
                 .map_err(|e| format!("Failed to prepare Downloads folder: {e}"))?;
 
-            let cache_dir = default_cache_dir();
-            let client = reqwest::Client::builder()
-                .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(READ_TIMEOUT)
-                .redirect(redirect::Policy::limited(10))
-                .build()
-                .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+            let cache_dir = default_cache_dir().map(Arc::new);
+            let mut stream = futures::stream::iter(urls.into_iter().enumerate())
+                .map(|(index, raw_url)| {
+                    save_single_image(
+                        client.clone(),
+                        downloads_dir.clone(),
+                        cache_dir.clone(),
+                        illust_id,
+                        index,
+                        raw_url,
+                    )
+                })
+                .buffer_unordered(SAVE_DOWNLOAD_CONCURRENCY);
 
-            let mut saved = 0_usize;
-            for (index, raw_url) in urls.iter().enumerate() {
-                let uri = raw_url
-                    .parse::<Uri>()
-                    .map_err(|_| format!("Invalid image URL: {raw_url}"))?;
-                if !is_pixiv_image_uri(&uri) {
-                    return Err("Refused to download non-Pixiv image URL.".to_owned());
-                }
-
-                let cached_path = cache_dir
-                    .as_deref()
-                    .and_then(|dir| cache_path_for_uri(dir, &uri));
-                let bytes = if let Some(ref path) = cached_path
-                    && let Ok(cached) = tokio::fs::read(path).await
-                    && !cached.is_empty()
-                {
-                    cached
-                } else {
-                    let resp = client
-                        .get(raw_url)
-                        .header(REFERER, PIXIV_REFERER)
-                        .header(USER_AGENT, PIXIV_IMAGE_USER_AGENT)
-                        .send()
-                        .await
-                        .map_err(|e| format!("Failed to download image: {e}"))?;
-                    if !resp.status().is_success() {
-                        return Err(format!("Pixiv image CDN returned HTTP {}", resp.status()));
-                    }
-                    let data = resp
-                        .bytes()
-                        .await
-                        .map_err(|e| format!("Failed to read image bytes: {e}"))?
-                        .to_vec();
-                    if let (Some(root), Some(path)) = (&cache_dir, &cached_path)
-                        && !data.is_empty()
-                    {
-                        write_cache_atomic(root, path, &data).await;
-                    }
-                    data
-                };
-
-                let filename = download_filename_for_url(raw_url, illust_id, index);
-                let target_path = downloads_dir.join(filename);
-                tokio::fs::write(&target_path, &bytes)
-                    .await
-                    .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))?;
-                saved = saved.saturating_add(1);
+            while let Some(step) = stream.next().await {
+                step?;
             }
-            Ok(saved)
+            Ok(total)
         })
         .await
         .map_err(|e| format!("Image save task failed: {e}"))?
 }
 
-/// GPUI `HttpClient` using `reqwest` that attaches Pixiv CDN headers
-/// and caches `*.pximg.net` thumbnails on disk with bounded concurrency.
+#[derive(Clone)]
+struct CachedFetchPayload {
+    status: StatusCode,
+    version: Version,
+    headers: HeaderMap,
+    bytes: Arc<[u8]>,
+}
+
+type InFlightSlot = watch::Receiver<Option<std::result::Result<CachedFetchPayload, String>>>;
+type InFlightMap = Arc<Mutex<HashMap<PathBuf, InFlightSlot>>>;
+
+struct InFlightGuard {
+    map: InFlightMap,
+    key: PathBuf,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.key);
+        }
+    }
+}
+
+fn build_cached_response(payload: &CachedFetchPayload) -> Result<Response<AsyncBody>> {
+    let mut builder = Response::builder()
+        .status(payload.status)
+        .version(payload.version);
+    if let Some(headers) = builder.headers_mut() {
+        *headers = payload.headers.clone();
+    }
+    Ok(builder.body(AsyncBody::from(payload.bytes.to_vec()))?)
+}
+
+async fn execute_cached_fetch(
+    request: reqwest::RequestBuilder,
+    root: &Path,
+    path: &Path,
+) -> std::result::Result<CachedFetchPayload, String> {
+    let response = request.send().await.map_err(|error| error.to_string())?;
+    let status = response.status();
+    let version = response.version();
+    let headers = response.headers().clone();
+    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+    if status.is_success() && !bytes.is_empty() {
+        write_cache_atomic(root, path, &bytes).await;
+    }
+    Ok(CachedFetchPayload {
+        status,
+        version,
+        headers,
+        bytes: Arc::from(bytes.as_ref()),
+    })
+}
+
+async fn fetch_image_singleflight(
+    runtime: &'static tokio::runtime::Runtime,
+    in_flight: InFlightMap,
+    semaphore: Arc<Semaphore>,
+    request: reqwest::RequestBuilder,
+    root: PathBuf,
+    path: PathBuf,
+) -> Result<Response<AsyncBody>> {
+    let leader_or_waiter = {
+        let mut map = in_flight
+            .lock()
+            .map_err(|_| std::io::Error::other("in-flight image lock poisoned"))?;
+        let slot = map.get(&path).cloned().map_or_else(
+            || {
+                let (tx, rx) = watch::channel(None);
+                map.insert(path.clone(), rx);
+                Ok(tx)
+            },
+            Err,
+        );
+        drop(map);
+        slot
+    };
+
+    let payload = match leader_or_waiter {
+        Ok(tx) => runtime
+            .spawn(async move {
+                let _guard = InFlightGuard {
+                    map: in_flight,
+                    key: path.clone(),
+                };
+                let _permit = semaphore.acquire_owned().await;
+                let fetched = execute_cached_fetch(request, &root, &path).await;
+                let _ = tx.send(Some(fetched.clone()));
+                fetched
+            })
+            .await?
+            .map_err(std::io::Error::other)?,
+        Err(mut rx) => runtime
+            .spawn(async move {
+                let val = rx
+                    .wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| "image fetch cancelled".to_owned())?;
+                val.clone()
+                    .unwrap_or_else(|| Err("image fetch cancelled".to_owned()))
+            })
+            .await?
+            .map_err(std::io::Error::other)?,
+    };
+
+    build_cached_response(&payload)
+}
+
+/// GPUI `HttpClient` using `reqwest` that attaches Pixiv CDN headers,
+/// deduplicates concurrent fetches per cache path, and caches `*.pximg.net` files on disk.
 pub struct PixivHttpClient {
     follow: reqwest::Client,
     no_follow: reqwest::Client,
     cache_dir: Option<PathBuf>,
     image_semaphore: Arc<Semaphore>,
+    in_flight: InFlightMap,
 }
 
 impl PixivHttpClient {
@@ -429,6 +574,7 @@ impl PixivHttpClient {
             no_follow: build(redirect::Policy::none())?,
             cache_dir,
             image_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_FETCHES)),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 }
@@ -467,6 +613,7 @@ impl HttpClient for PixivHttpClient {
             _ => self.follow.clone(),
         };
         let semaphore = self.image_semaphore.clone();
+        let in_flight = self.in_flight.clone();
 
         async move {
             let runtime = shared_http_runtime()?;
@@ -494,26 +641,8 @@ impl HttpClient for PixivHttpClient {
                 .body(request_bytes);
 
             if let (Some(root), Some(path)) = (cache_root, cache_path) {
-                let fetched = runtime
-                    .spawn(async move {
-                        let _permit = semaphore.acquire_owned().await;
-                        let response = request.send().await?;
-                        let status = response.status();
-                        let version = response.version();
-                        let headers = response.headers().clone();
-                        let bytes = response.bytes().await?;
-                        if status.is_success() && !bytes.is_empty() {
-                            write_cache_atomic(&root, &path, &bytes).await;
-                        }
-                        Ok::<_, reqwest::Error>((status, version, headers, bytes))
-                    })
-                    .await??;
-
-                let mut builder = Response::builder().status(fetched.0).version(fetched.1);
-                if let Some(headers) = builder.headers_mut() {
-                    *headers = fetched.2;
-                }
-                return Ok(builder.body(AsyncBody::from(fetched.3.to_vec()))?);
+                return fetch_image_singleflight(runtime, in_flight, semaphore, request, root, path)
+                    .await;
             }
 
             let response = runtime.spawn(request.send()).await??;
