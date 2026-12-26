@@ -36,7 +36,7 @@ use self::pages::illust_detail::{ContextIllustItem, IllustDetailView, LightboxOv
 use self::pages::search::SearchView;
 use self::services::AppServices;
 use crate::db::BookmarkStore;
-use crate::pixiv::{BookmarkRestrict, PixivClient, PixivIllust};
+use crate::pixiv::{PixivClient, PixivIllust};
 
 /// Left sidebar width (`w_56` = 14rem = 224px).
 const LEFT_SIDEBAR_PX: f32 = 224.0;
@@ -309,37 +309,6 @@ impl WorkspaceView {
         }
         self.editor.update(cx, |editor, cx| {
             editor.load(illust_id, cached, needs_add, cx);
-        });
-    }
-
-    #[must_use]
-    pub fn is_artist_followed(&self, user_id: i64, api_hint: bool, cx: &Context<Self>) -> bool {
-        self.services
-            .read(cx)
-            .is_artist_followed(user_id, api_hint)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn toggle_follow_artist(
-        &self,
-        user_id: i64,
-        name: String,
-        account: String,
-        profile_image_url: Option<String>,
-        follow: bool,
-        restrict: BookmarkRestrict,
-        cx: &mut Context<Self>,
-    ) {
-        self.services.update(cx, |services, cx| {
-            services.toggle_follow_artist(
-                user_id,
-                name,
-                account,
-                profile_image_url,
-                follow,
-                restrict,
-                cx,
-            );
         });
     }
 

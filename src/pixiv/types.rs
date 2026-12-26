@@ -133,14 +133,12 @@ pub struct PixivUser {
     pub is_followed: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PixivMetaSinglePage {
     #[serde(default)]
     pub original_image_url: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct PixivIllust {
     #[serde(deserialize_with = "deserialize_i64_or_string")]
@@ -199,14 +197,11 @@ pub struct BookmarkPage {
 }
 
 /// Artist preview row returned by `/v1/user/following`, `/v1/search/user`, and `/v1/user/related`.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct UserPreview {
     pub user: PixivUser,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub illusts: Vec<PixivIllust>,
-    #[serde(default)]
-    pub is_muted: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

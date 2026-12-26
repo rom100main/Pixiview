@@ -1,8 +1,6 @@
 //! Database error and storage/projection record models.
 use std::fmt;
 
-use super::filter::TagFilterState;
-
 /// Structured database error surfaced to callers and UI status banners.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbError {
@@ -66,7 +64,6 @@ pub struct UpsertBookmark {
 }
 
 /// Lightweight illustration projection rendered in the 6-wide virtualized grid.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IllustCard {
     pub id: i64,
@@ -75,19 +72,9 @@ pub struct IllustCard {
     pub artist_avatar_url: Option<String>,
     pub title: String,
     pub square_medium_url: String,
-    pub bookmark_private: bool,
     pub x_restrict: i64,
     pub illust_ai_type: i64,
     pub page_count: i64,
-}
-
-/// Tag row with dynamic usage count under the currently active filter state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TagRow {
-    pub name: String,
-    pub translated_name: Option<String>,
-    pub count: u64,
-    pub state: TagFilterState,
 }
 
 /// Artist followed by the authenticated user, for left-sidebar persistence.
@@ -109,12 +96,4 @@ pub struct FollowedArtistRow {
     pub account: String,
     pub profile_image_url: Option<String>,
     pub bookmark_count: u64,
-}
-
-/// Combined query output keeping the grid and tag panel synchronized.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WorkspaceQueryResult {
-    pub illusts: Vec<IllustCard>,
-    pub tags: Vec<TagRow>,
-    pub total_count: usize,
 }

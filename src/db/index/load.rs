@@ -124,7 +124,6 @@ fn read_illust_row(row: &turso::Row) -> Result<RawIllustRow, DbError> {
             artist_avatar_url,
             title,
             square_medium_url,
-            bookmark_private,
             x_restrict,
             illust_ai_type,
             page_count,

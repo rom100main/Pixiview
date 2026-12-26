@@ -12,7 +12,7 @@ use turso::Connection;
 
 use self::load::{build_sort_orders, load_illusts, load_tag_links, load_tags};
 use super::filter::{FilterState, SortOrder, TagFilterState};
-use super::models::{DbError, IllustCard, TagRow, WorkspaceQueryResult};
+use super::models::{DbError, IllustCard};
 
 pub(super) const TAG_SRC_ILLUST: u8 = 1;
 pub(super) const TAG_SRC_BOOKMARK: u8 = 2;
@@ -185,16 +185,6 @@ impl BookmarkIndex {
     }
 
     #[must_use]
-    pub const fn tag_count(&self) -> usize {
-        self.tags.len()
-    }
-
-    #[must_use]
-    pub const fn flat_tag_links(&self) -> usize {
-        self.tag_ids_flat.len()
-    }
-
-    #[must_use]
     pub fn illust(&self, idx: u32) -> Option<&IllustCard> {
         self.illusts
             .get(usize::try_from(idx).ok()?)
@@ -362,53 +352,6 @@ impl BookmarkIndex {
             })
             .collect();
         Arc::from(filtered)
-    }
-
-    /// Materializes a [`WorkspaceQueryResult`] (used for parity tests and benchmarks).
-    #[must_use]
-    pub fn query_workspace(&self, filter: &FilterState) -> WorkspaceQueryResult {
-        let indexed = self.query(filter);
-        let visible_tags = self.filter_tags(&indexed.unfiltered_tags, &filter.tag_search_query);
-
-        let illusts: Vec<IllustCard> = indexed
-            .illust_indices
-            .iter()
-            .filter_map(|&idx| self.illust(idx).cloned())
-            .collect();
-        let mut tags: Vec<TagRow> = visible_tags
-            .iter()
-            .filter_map(|entry| {
-                let meta = self.tag(entry.tag_idx)?;
-                Some(TagRow {
-                    name: meta.name.clone(),
-                    translated_name: meta.translated_name.clone(),
-                    count: entry.count,
-                    state: entry.state,
-                })
-            })
-            .collect();
-
-        // Include any active filter tag names that don't exist in `tags` at all.
-        let needle = filter.tag_search_query.trim().to_lowercase();
-        for name in filter.include_tags.iter().chain(filter.exclude_tags.iter()) {
-            if !self.tag_by_name.contains_key(name)
-                && (needle.is_empty() || name.to_lowercase().contains(&needle))
-            {
-                tags.push(TagRow {
-                    name: name.clone(),
-                    translated_name: None,
-                    count: 0,
-                    state: filter.tag_state(name),
-                });
-            }
-        }
-
-        let total_count = illusts.len();
-        WorkspaceQueryResult {
-            illusts,
-            tags,
-            total_count,
-        }
     }
 
     fn illust_tags_slice(&self, idx: u32) -> &[u32] {

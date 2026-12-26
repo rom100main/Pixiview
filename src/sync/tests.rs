@@ -279,31 +279,33 @@ async fn full_sync_fetches_bookmarks_and_web_ajax_user_tags_with_retries() {
         show_private: true,
         ..FilterState::default()
     };
-    let res = store
-        .query_workspace(&filter)
+    let index = store
+        .load_index()
         .await
         .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(res.total_count, 3);
-    assert!(
-        res.tags
-            .iter()
-            .any(|tag| tag.name == "my-wallpapers" && tag.count == 1)
-    );
-    assert!(
-        res.tags
-            .iter()
-            .any(|tag| tag.name == "secret-folder" && tag.count == 1)
-    );
+    let res = index.query(&filter);
+    assert_eq!(res.illust_indices.len(), 3);
+    assert!(res.unfiltered_tags.iter().any(|entry| {
+        index
+            .tag(entry.tag_idx)
+            .is_some_and(|meta| meta.name == "my-wallpapers")
+            && entry.count == 1
+    }));
+    assert!(res.unfiltered_tags.iter().any(|entry| {
+        index
+            .tag(entry.tag_idx)
+            .is_some_and(|meta| meta.name == "secret-folder")
+            && entry.count == 1
+    }));
 
     filter.toggle_include_tag("my-wallpapers");
-    let by_user_tag = store
-        .query_workspace(&filter)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        by_user_tag.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![10]
-    );
+    let by_user_tag = index.query(&filter);
+    let ids: Vec<i64> = by_user_tag
+        .illust_indices
+        .iter()
+        .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+        .collect();
+    assert_eq!(ids, vec![10]);
 }
 
 #[tokio::test]
@@ -557,16 +559,27 @@ async fn resumes_interrupted_initial_sync_from_saved_cursor_and_web_offset() {
         Some("1")
     );
 
-    let res = store
-        .query_workspace(&FilterState::default())
+    let index = store
+        .load_index()
         .await
         .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![10, 11]
-    );
-    assert!(res.tags.iter().any(|t| t.name == "tag-page-1"));
-    assert!(res.tags.iter().any(|t| t.name == "tag-page-2"));
+    let res = index.query(&FilterState::default());
+    let ids: Vec<i64> = res
+        .illust_indices
+        .iter()
+        .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+        .collect();
+    assert_eq!(ids, vec![10, 11]);
+    assert!(res.unfiltered_tags.iter().any(|entry| {
+        index
+            .tag(entry.tag_idx)
+            .is_some_and(|meta| meta.name == "tag-page-1")
+    }));
+    assert!(res.unfiltered_tags.iter().any(|entry| {
+        index
+            .tag(entry.tag_idx)
+            .is_some_and(|meta| meta.name == "tag-page-2")
+    }));
 }
 
 #[tokio::test]

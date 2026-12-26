@@ -306,53 +306,40 @@ async fn run_benchmark() -> Result<(), String> {
     let index = store.load_index().await.map_err(|e| e.to_string())?;
     let load_dur = load_start.elapsed();
     println!(
-        "\nBookmarkIndex load: {} (illusts={}, tags={}, flat_links={})",
+        "\nBookmarkIndex load: {} (illusts={})",
         fmt_ms(load_dur),
         index.illust_count(),
-        index.tag_count(),
-        index.flat_tag_links()
     );
 
     println!(
-        "\n{:<30} | {:>12} | {:>12} | {:>10} | {:>10}",
-        "Scenario", "New SQL", "BookmarkIdx", "Illusts", "Tags"
+        "\n{:<30} | {:>12} | {:>10} | {:>10}",
+        "Scenario", "BookmarkIdx", "Illusts", "Tags"
     );
-    println!("{}", "-".repeat(86));
+    println!("{}", "-".repeat(71));
 
     let default_indexed = index.query(&FilterState::default());
     let runs_u32 = u32::try_from(RUNS_PER_CASE).unwrap_or(1);
 
     for (label, filter) in &cases {
-        let _ = store
-            .query_workspace(filter)
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut sql_total = Duration::ZERO;
+        let mut mem_total = Duration::ZERO;
         let mut last_illusts = 0_usize;
         let mut last_tags = 0_usize;
         for _ in 0..RUNS_PER_CASE {
             let t0 = Instant::now();
-            let res = store
-                .query_workspace(filter)
-                .await
-                .map_err(|e| e.to_string())?;
-            sql_total = sql_total.saturating_add(t0.elapsed());
-            last_illusts = res.total_count;
-            last_tags = res.tags.len();
-        }
-        let sql_avg = sql_total.checked_div(runs_u32).unwrap_or(Duration::ZERO);
-
-        let mut mem_total = Duration::ZERO;
-        for _ in 0..RUNS_PER_CASE {
-            let t0 = Instant::now();
             if *label == "tag search typing ('ori')" {
                 let filtered = index.filter_tags(&default_indexed.unfiltered_tags, "ori");
+                last_illusts = default_indexed.illust_indices.len();
+                last_tags = filtered.len();
                 std::hint::black_box(&filtered);
             } else if *label == "sort = Popular (sort-only)" {
                 let sorted = index.query_illusts_only(filter);
+                last_illusts = sorted.len();
+                last_tags = default_indexed.unfiltered_tags.len();
                 std::hint::black_box(&sorted);
             } else {
                 let res = index.query(filter);
+                last_illusts = res.illust_indices.len();
+                last_tags = res.unfiltered_tags.len();
                 std::hint::black_box(&res);
             }
             mem_total = mem_total.saturating_add(t0.elapsed());
@@ -360,9 +347,8 @@ async fn run_benchmark() -> Result<(), String> {
         let mem_avg = mem_total.checked_div(runs_u32).unwrap_or(Duration::ZERO);
 
         println!(
-            "{:<30} | {:>12} | {:>12} | {:>10} | {:>10}",
+            "{:<30} | {:>12} | {:>10} | {:>10}",
             label,
-            fmt_ms(sql_avg),
             fmt_ms(mem_avg),
             last_illusts,
             last_tags

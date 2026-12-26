@@ -896,16 +896,18 @@ impl WorkspaceView {
         };
 
         if let Some(user) = target_user {
-            let currently_followed = self.is_artist_followed(user.id, user.is_followed, cx);
-            self.toggle_follow_artist(
-                user.id,
-                user.name,
-                user.account,
-                user.profile_image_urls.medium,
-                !currently_followed,
-                BookmarkRestrict::Public,
-                cx,
-            );
+            let currently_followed = self
+                .services
+                .read(cx)
+                .is_artist_followed(user.id, user.is_followed);
+            self.services.update(cx, |services, cx| {
+                services.toggle_follow_user(
+                    &user,
+                    !currently_followed,
+                    BookmarkRestrict::Public,
+                    cx,
+                );
+            });
             window.focus(&self.keyboard_focus, cx);
         }
     }

@@ -22,8 +22,7 @@ pub use index::{
 };
 use models::DbError;
 pub use models::{
-    FollowedArtistRow, IllustCard, TagRow, UpsertBookmark, UpsertFollowedArtist, UpsertTag,
-    UpsertUser,
+    FollowedArtistRow, IllustCard, UpsertBookmark, UpsertFollowedArtist, UpsertTag, UpsertUser,
 };
 use schema::{SCHEMA_STATEMENTS, SCHEMA_VERIFY_QUERIES};
 

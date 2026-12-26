@@ -30,16 +30,6 @@ impl SortOrder {
             Self::Popular => "Popular",
         }
     }
-
-    pub(super) const fn order_by_sql(self) -> &'static str {
-        match self {
-            Self::NewestLiked => "i.bookmark_order DESC, i.id DESC",
-            Self::OldestLiked => "i.bookmark_order ASC, i.id ASC",
-            Self::Newer => "i.create_date DESC, i.id DESC",
-            Self::Oldest => "i.create_date ASC, i.id ASC",
-            Self::Popular => "i.total_bookmarks DESC, i.id DESC",
-        }
-    }
 }
 
 /// Tri-state filter status for a tag row in the tag panel.

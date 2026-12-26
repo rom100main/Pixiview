@@ -1,9 +1,52 @@
 use turso::Builder;
 
 use super::{
-    BookmarkStore, FilterState, SortOrder, TagFilterState, UpsertBookmark, UpsertFollowedArtist,
-    UpsertTag, UpsertUser, remove_db_files,
+    BookmarkIndex, BookmarkStore, FilterState, SortOrder, TagFilterState, UpsertBookmark,
+    UpsertFollowedArtist, UpsertTag, UpsertUser, remove_db_files,
 };
+
+struct TestTag {
+    name: String,
+    translated_name: Option<String>,
+    count: u64,
+    state: TagFilterState,
+}
+
+struct TestQueryResult {
+    illust_ids: Vec<i64>,
+    tags: Vec<TestTag>,
+}
+
+fn run_index_query(index: &BookmarkIndex, filter: &FilterState) -> TestQueryResult {
+    let res = index.query(filter);
+    let visible_tags = index.filter_tags(&res.unfiltered_tags, &filter.tag_search_query);
+    let illust_ids = res
+        .illust_indices
+        .iter()
+        .filter_map(|&idx| index.illust(idx).map(|c| c.id))
+        .collect();
+    let tags = visible_tags
+        .iter()
+        .filter_map(|entry| {
+            let meta = index.tag(entry.tag_idx)?;
+            Some(TestTag {
+                name: meta.name.clone(),
+                translated_name: meta.translated_name.clone(),
+                count: entry.count,
+                state: entry.state,
+            })
+        })
+        .collect();
+    TestQueryResult { illust_ids, tags }
+}
+
+async fn load_and_query(store: &BookmarkStore, filter: &FilterState) -> TestQueryResult {
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
+    run_index_query(&index, filter)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn make_bookmark(
@@ -158,15 +201,14 @@ async fn seeded_store() -> BookmarkStore {
 #[tokio::test]
 async fn default_filters_and_all_five_sort_orders() {
     let store = seeded_store().await;
-
-    // Default: Public + Non-AI + Safe, sorted NewestLiked -> [101, 102]
-    let default_res = store
-        .query_workspace(&FilterState::default())
+    let index = store
+        .load_index()
         .await
         .unwrap_or_else(|_| std::process::abort());
-    let default_ids: Vec<i64> = default_res.illusts.iter().map(|i| i.id).collect();
-    assert_eq!(default_ids, vec![101, 102]);
-    assert_eq!(default_res.total_count, 2);
+
+    // Default: Public + Non-AI + Safe, sorted NewestLiked -> [101, 102]
+    let default_res = run_index_query(&index, &FilterState::default());
+    assert_eq!(default_res.illust_ids, vec![101, 102]);
 
     // Enable all checkboxes and check all 5 sort modes
     let mut all = FilterState {
@@ -189,18 +231,18 @@ async fn default_filters_and_all_five_sort_orders() {
     ];
     for (sort, want) in expected {
         all.sort = sort;
-        let res = store
-            .query_workspace(&all)
-            .await
-            .unwrap_or_else(|_| std::process::abort());
-        let got: Vec<i64> = res.illusts.iter().map(|i| i.id).collect();
-        assert_eq!(got, want, "mismatch for sort order {sort:?}");
+        let res = run_index_query(&index, &all);
+        assert_eq!(res.illust_ids, want, "mismatch for sort order {sort:?}");
     }
 }
 
 #[tokio::test]
 async fn checkbox_groups_and_empty_group_behavior() {
     let store = seeded_store().await;
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
 
     // Only AI + Public + Safe -> [104]
     let ai_only = FilterState {
@@ -208,14 +250,7 @@ async fn checkbox_groups_and_empty_group_behavior() {
         show_ai: true,
         ..FilterState::default()
     };
-    let res = store
-        .query_workspace(&ai_only)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![104]
-    );
+    assert_eq!(run_index_query(&index, &ai_only).illust_ids, vec![104]);
 
     // Only Private + R-18G -> [105]
     let r18g_only = FilterState {
@@ -225,14 +260,7 @@ async fn checkbox_groups_and_empty_group_behavior() {
         show_r18g: true,
         ..FilterState::default()
     };
-    let res = store
-        .query_workspace(&r18g_only)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![105]
-    );
+    assert_eq!(run_index_query(&index, &r18g_only).illust_ids, vec![105]);
 
     // Unchecking both public and private yields 0 results
     let none_visible = FilterState {
@@ -240,17 +268,16 @@ async fn checkbox_groups_and_empty_group_behavior() {
         show_private: false,
         ..FilterState::default()
     };
-    let res = store
-        .query_workspace(&none_visible)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(res.illusts.len(), 0);
-    assert_eq!(res.total_count, 0);
+    assert_eq!(run_index_query(&index, &none_visible).illust_ids.len(), 0);
 }
 
 #[tokio::test]
 async fn main_search_matches_title_caption_artist_and_tags() {
     let store = seeded_store().await;
+    let index = store
+        .load_index()
+        .await
+        .unwrap_or_else(|_| std::process::abort());
     let base = FilterState {
         show_public: true,
         show_private: true,
@@ -274,24 +301,21 @@ async fn main_search_matches_title_caption_artist_and_tags() {
     for (query, want) in cases {
         let mut filter = base.clone();
         filter.search_query = query.to_owned();
-        let res = store
-            .query_workspace(&filter)
-            .await
-            .unwrap_or_else(|_| std::process::abort());
-        let got: Vec<i64> = res.illusts.iter().map(|i| i.id).collect();
-        assert_eq!(got, want, "search query {query:?} failed");
+        let res = run_index_query(&index, &filter);
+        assert_eq!(res.illust_ids, want, "search query {query:?} failed");
     }
 }
 
 #[tokio::test]
 async fn include_exclude_tags_and_dynamic_tag_counts() {
     let store = seeded_store().await;
-
-    // Default filters match [101, 102]; "風景" appears on both (count 2)
-    let res = store
-        .query_workspace(&FilterState::default())
+    let index = store
+        .load_index()
         .await
         .unwrap_or_else(|_| std::process::abort());
+
+    // Default filters match [101, 102]; "風景" appears on both (count 2)
+    let res = run_index_query(&index, &FilterState::default());
     assert_eq!(res.tags.first().map(|t| t.name.as_str()), Some("風景"));
     assert_eq!(res.tags.first().map(|t| t.count), Some(2));
     assert_eq!(
@@ -303,14 +327,8 @@ async fn include_exclude_tags_and_dynamic_tag_counts() {
     let mut filter = FilterState::default();
     filter.toggle_include_tag("風景");
     filter.toggle_exclude_tag("夜景");
-    let res = store
-        .query_workspace(&filter)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        res.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![101]
-    );
+    let res = run_index_query(&index, &filter);
+    assert_eq!(res.illust_ids, vec![101]);
     let scenery = res.tags.iter().find(|t| t.name == "風景");
     assert_eq!(scenery.map(|t| t.count), Some(1));
     assert_eq!(scenery.map(|t| t.state), Some(TagFilterState::Included));
@@ -322,10 +340,7 @@ async fn include_exclude_tags_and_dynamic_tag_counts() {
 
     // Tag search filters tag list by English translation
     filter.tag_search_query = "orig".to_owned();
-    let res = store
-        .query_workspace(&filter)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
+    let res = run_index_query(&index, &filter);
     assert_eq!(
         res.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
         vec!["オリジナル"]
@@ -435,11 +450,8 @@ async fn user_bookmark_tags_merge_without_double_counting_and_survive_reupsert()
         .unwrap_or_else(|_| std::process::abort());
 
     let mut filter = FilterState::default();
-    let res = store
-        .query_workspace(&filter)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    // "風景" count must still be 2 (not 3!) thanks to COUNT(DISTINCT it.illust_id)
+    let res = load_and_query(&store, &filter).await;
+    // "風景" count must still be 2 (not 3!) without double counting artist + user tags
     let scenery = res.tags.iter().find(|t| t.name == "風景");
     assert_eq!(scenery.map(|t| t.count), Some(2));
     // Custom user bookmark tag "wallpaper" appears with count 2
@@ -448,14 +460,8 @@ async fn user_bookmark_tags_merge_without_double_counting_and_survive_reupsert()
 
     // Filtering by custom user bookmark tag returns [101, 102]
     filter.toggle_include_tag("wallpaper");
-    let filtered = store
-        .query_workspace(&filter)
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(
-        filtered.illusts.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![101, 102]
-    );
+    let filtered = load_and_query(&store, &filter).await;
+    assert_eq!(filtered.illust_ids, vec![101, 102]);
 }
 
 #[tokio::test]
@@ -469,11 +475,8 @@ async fn open_rebuilds_corrupt_and_incompatible_local_db_automatically() {
     let store = BookmarkStore::open(&db_path)
         .await
         .unwrap_or_else(|_| std::process::abort());
-    let res = store
-        .query_workspace(&FilterState::default())
-        .await
-        .unwrap_or_else(|_| std::process::abort());
-    assert_eq!(res.total_count, 0);
+    let res = load_and_query(&store, &FilterState::default()).await;
+    assert_eq!(res.illust_ids.len(), 0);
     drop(store);
 
     // 2. Incompatible schema (missing `source` column on `illust_tags`) -> rebuilt automatically
@@ -602,7 +605,7 @@ fn parity_filter_cases() -> Vec<FilterState> {
 }
 
 #[tokio::test]
-async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
+async fn query_illusts_only_matches_full_query_across_all_filters() {
     let store = seeded_store().await;
     let _ = store
         .upsert_user_bookmark_tags_batch(&[
@@ -618,21 +621,11 @@ async fn in_memory_index_matches_sql_across_all_filters_sorts_and_searches() {
         .unwrap_or_else(|_| std::process::abort());
 
     for filter in &parity_filter_cases() {
-        let sql_res = store
-            .query_workspace(filter)
-            .await
-            .unwrap_or_else(|_| std::process::abort());
-        let mem_res = index.query_workspace(filter);
-        assert_eq!(mem_res, sql_res, "SQL vs Index mismatch for {filter:?}");
-
+        let full = index.query(filter);
         let illust_only = index.query_illusts_only(filter);
-        let got_ids: Vec<i64> = illust_only
-            .iter()
-            .filter_map(|&idx| index.illust(idx).map(|c| c.id))
-            .collect();
-        let want_ids: Vec<i64> = sql_res.illusts.iter().map(|c| c.id).collect();
         assert_eq!(
-            got_ids, want_ids,
+            illust_only.as_ref(),
+            full.illust_indices.as_ref(),
             "query_illusts_only mismatch for {filter:?}"
         );
     }
@@ -795,7 +788,7 @@ async fn tag_source_checkboxes_filter_artist_and_user_tags_independently() {
         show_user_tags: true,
         ..FilterState::default()
     };
-    let res = index.query_workspace(&user_only);
+    let res = run_index_query(&index, &user_only);
     let names: Vec<(&str, u64)> = res
         .tags
         .iter()
@@ -809,7 +802,7 @@ async fn tag_source_checkboxes_filter_artist_and_user_tags_independently() {
         show_user_tags: false,
         ..FilterState::default()
     };
-    let res = index.query_workspace(&artist_only);
+    let res = run_index_query(&index, &artist_only);
     assert!(res.tags.iter().all(|t| t.name != "wallpaper"));
     assert_eq!(
         res.tags.iter().find(|t| t.name == "風景").map(|t| t.count),
@@ -822,8 +815,8 @@ async fn tag_source_checkboxes_filter_artist_and_user_tags_independently() {
         show_user_tags: false,
         ..FilterState::default()
     };
-    let res = index.query_workspace(&neither);
-    assert_eq!(res.total_count, 2);
+    let res = run_index_query(&index, &neither);
+    assert_eq!(res.illust_ids.len(), 2);
     assert_eq!(res.tags.len(), 0);
 }
 
