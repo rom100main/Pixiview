@@ -20,7 +20,7 @@ harness = false
 name = "pixiview"
 product-name = "Pixiview"
 identifier = "com.rom100main.pixiview"
-category = "Graphics"
+category = "Graphics and Design"
 binaries = [{ path = "pixiview-app", main = true }]
 icons = ["packaging/icons/pixiview.png", "packaging/icons/pixiview.icns"]
 resources = [{ src = "THIRD-PARTY-NOTICES.md", target = "Licenses/THIRD-PARTY-NOTICES.md" }]
