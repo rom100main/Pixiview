@@ -3,17 +3,55 @@
 //! and optimistic follow/bookmark mutation broadcasting.
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, Context, EventEmitter, Task};
 
 use crate::auth::{StoredSession, save_session};
 use crate::db::{BookmarkIndex, BookmarkStore, FollowedArtistRow, UpsertFollowedArtist};
-use crate::pixiv::{AuthSession, BookmarkRestrict, PixivClient, PixivUser, run_on_tokio};
+use crate::pixiv::{
+    AuthSession, BookmarkRestrict, PixivClient, PixivIllust, PixivTag, PixivUser, SocialLink,
+    TtlCache, UserDetail, WebTagSearchInfo, run_on_tokio,
+};
 use crate::ui::Generation;
 use crate::ui::auth::AuthState;
-use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::events::AppEvent;
+use crate::ui::remote_feed::fetch_with_session_refresh;
 use crate::ui::sync::SyncState;
+
+const SHORT_READ_TTL: Duration = Duration::from_secs(300);
+const TAG_INFO_TTL: Duration = Duration::from_secs(600);
+
+/// Bounded, short-TTL in-memory caches for frequently revisited read endpoints.
+pub struct ApiReadCache {
+    pub autocomplete: TtlCache<String, Arc<[PixivTag]>>,
+    pub illusts: TtlCache<i64, PixivIllust>,
+    pub artists: TtlCache<i64, UserDetail>,
+    pub artist_socials: TtlCache<i64, Arc<[SocialLink]>>,
+    pub tag_info: TtlCache<String, WebTagSearchInfo>,
+}
+
+impl Default for ApiReadCache {
+    fn default() -> Self {
+        Self {
+            autocomplete: TtlCache::new(64, SHORT_READ_TTL),
+            illusts: TtlCache::new(64, SHORT_READ_TTL),
+            artists: TtlCache::new(32, SHORT_READ_TTL),
+            artist_socials: TtlCache::new(32, SHORT_READ_TTL),
+            tag_info: TtlCache::new(32, TAG_INFO_TTL),
+        }
+    }
+}
+
+impl ApiReadCache {
+    pub fn clear(&mut self) {
+        self.autocomplete.clear();
+        self.illusts.clear();
+        self.artists.clear();
+        self.artist_socials.clear();
+        self.tag_info.clear();
+    }
+}
 
 /// Shared app-wide services and cached local index state observed by workspace entities.
 pub struct AppServices {
@@ -27,6 +65,7 @@ pub struct AppServices {
     pub user_tags: Arc<[(String, Option<String>, u64)]>,
     pub index_status: Option<String>,
     pub followed_overrides: HashMap<i64, bool>,
+    pub read_cache: ApiReadCache,
     pub(super) index_generation: Generation,
     pub(super) index_task: Option<Task<()>>,
 }
@@ -47,6 +86,7 @@ impl AppServices {
             user_tags: Arc::from([]),
             index_status: None,
             followed_overrides: HashMap::new(),
+            read_cache: ApiReadCache::default(),
             index_generation: Generation::default(),
             index_task: None,
         }
@@ -75,8 +115,12 @@ impl AppServices {
         cx.notify();
     }
 
-    /// Broadcasts a bookmark add/remove mutation to all subscribed views.
-    pub fn notify_bookmark_mutated(illust_id: i64, bookmarked: bool, cx: &mut Context<Self>) {
+    /// Broadcasts a bookmark add/remove mutation to all subscribed views and patches the
+    /// cached illustration payload if present.
+    pub fn notify_bookmark_mutated(&mut self, illust_id: i64, bookmarked: bool, cx: &mut Context<Self>) {
+        if let Some(illust) = self.read_cache.illusts.get_mut(&illust_id) {
+            illust.is_bookmarked = bookmarked;
+        }
         cx.emit(AppEvent::BookmarkMutated {
             illust_id,
             bookmarked,

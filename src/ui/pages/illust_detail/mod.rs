@@ -524,6 +524,12 @@ impl IllustDetailView {
                 }
                 match result {
                     Ok(illust) => {
+                        this.services.update(cx, |services, _| {
+                            services
+                                .read_cache
+                                .illusts
+                                .insert(illust_id, illust.clone());
+                        });
                         this.state.page_urls = Arc::from(extract_illust_page_urls(&illust));
                         this.state.illust = Some(illust);
                         this.state.detail_req.finish_ok();

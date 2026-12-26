@@ -446,17 +446,24 @@ impl SearchView {
     }
 
     fn load_web_tag_info(&mut self, word: &str, cx: &Context<Self>) {
-        let generation = self.state.tag_info_req.begin();
-        self.state.tag_info = None;
-        let (client, cookie) = {
+        let cache_key = word.trim().to_lowercase();
+        let (cached, client, cookie) = {
             let services = self.services.read(cx);
             (
+                services.read_cache.tag_info.get(&cache_key).cloned(),
                 services.client.clone(),
                 services
                     .session()
                     .and_then(|s| s.php_session_id.clone()),
             )
         };
+        if let Some(info) = cached {
+            self.state.tag_info_req.clear();
+            self.state.tag_info = Some(info);
+            return;
+        }
+        let generation = self.state.tag_info_req.begin();
+        self.state.tag_info = None;
         let word_owned = word.to_owned();
 
         self.state.tag_info_req.task = Some(cx.spawn(async move |this, cx| {
@@ -469,6 +476,12 @@ impl SearchView {
                 }
                 this.state.tag_info_req.finish_ok();
                 if let Ok(info) = result {
+                    this.services.update(cx, |services, _| {
+                        services
+                            .read_cache
+                            .tag_info
+                            .insert(cache_key.clone(), info.clone());
+                    });
                     this.state.tag_info = Some(info);
                     cx.notify();
                 }

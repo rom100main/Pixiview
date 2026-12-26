@@ -2,6 +2,7 @@
 mod artist;
 mod auth;
 mod bookmarks;
+mod cache;
 mod client;
 mod feeds;
 mod illust;
@@ -15,6 +16,7 @@ pub use artist::{
     social_url_dedup_key,
 };
 pub use bookmarks::{BookmarkDetail, BookmarkDetailTag};
+pub use cache::TtlCache;
 pub use client::PixivClient;
 pub use feeds::{FollowRestrict, RankingMode};
 pub use illust::{CommentsPage, IllustComment, extract_illust_page_urls};

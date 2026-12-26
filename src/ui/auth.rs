@@ -237,6 +237,7 @@ impl AppServices {
         self.index_generation.advance();
         self.followed_artists = std::sync::Arc::from([]);
         self.followed_overrides.clear();
+        self.read_cache.clear();
 
         if let Some(login) = &mut self.auth.login {
             login.set_visible(false, cx);

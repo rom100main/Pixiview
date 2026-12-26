@@ -412,8 +412,8 @@ impl BookmarkEditorView {
     }
 
     fn notify_bookmark_mutated(&self, illust_id: i64, bookmarked: bool, cx: &mut Context<Self>) {
-        self.services.update(cx, |_, cx| {
-            AppServices::notify_bookmark_mutated(illust_id, bookmarked, cx);
+        self.services.update(cx, |services, cx| {
+            services.notify_bookmark_mutated(illust_id, bookmarked, cx);
         });
     }
 

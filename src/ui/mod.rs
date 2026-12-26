@@ -212,8 +212,8 @@ impl WorkspaceView {
                     .cloned()
                     .or_else(|| self.find_cached_illust(*illust_id, cx));
                 if *add_if_unbookmarked {
-                    self.services.update(cx, |_, cx| {
-                        AppServices::notify_bookmark_mutated(*illust_id, true, cx);
+                    self.services.update(cx, |services, cx| {
+                        services.notify_bookmark_mutated(*illust_id, true, cx);
                     });
                 }
                 self.editor.update(cx, |editor, cx| {
@@ -258,6 +258,7 @@ impl WorkspaceView {
             .or_else(|| self.feeds.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.search.read(cx).find_cached_illust(illust_id))
             .or_else(|| self.artist.read(cx).find_cached_illust(illust_id))
+            .or_else(|| self.services.read(cx).read_cache.illusts.get(&illust_id).cloned())
     }
 
     fn capture_detail_context_for_active_page(
@@ -303,8 +304,8 @@ impl WorkspaceView {
         let cached = self.find_cached_illust(illust_id, cx);
         let needs_add = cached.as_ref().is_some_and(|i| !i.is_bookmarked);
         if needs_add {
-            self.services.update(cx, |_, cx| {
-                AppServices::notify_bookmark_mutated(illust_id, true, cx);
+            self.services.update(cx, |services, cx| {
+                services.notify_bookmark_mutated(illust_id, true, cx);
             });
         }
         self.editor.update(cx, |editor, cx| {
@@ -331,13 +332,23 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let (session, client) = {
+        let cache_key = trimmed.to_lowercase();
+        let (cached_tags, session, client) = {
             let services = self.services.read(cx);
+            let cached = services.read_cache.autocomplete.get(&cache_key).cloned();
             let Some(session) = services.session_cloned() else {
                 return;
             };
-            (session, services.client.clone())
+            (cached, session, services.client.clone())
         };
+        if let Some(tags) = cached_tags {
+            self.autocomplete.request.clear();
+            self.autocomplete.open = !tags.is_empty();
+            self.autocomplete.index = None;
+            self.autocomplete.items = tags;
+            cx.notify();
+            return;
+        }
         let generation = self.autocomplete.request.begin();
 
         self.autocomplete.request.task = Some(cx.spawn(async move |this, cx| {
@@ -359,9 +370,16 @@ impl WorkspaceView {
                 }
                 this.autocomplete.request.finish_ok();
                 if let Ok(tags) = result {
-                    this.autocomplete.open = !tags.is_empty();
+                    let tags_arc: Arc<[crate::pixiv::PixivTag]> = Arc::from(tags);
+                    this.services.update(cx, |services, _| {
+                        services
+                            .read_cache
+                            .autocomplete
+                            .insert(cache_key.clone(), tags_arc.clone());
+                    });
+                    this.autocomplete.open = !tags_arc.is_empty();
                     this.autocomplete.index = None;
-                    this.autocomplete.items = Arc::from(tags);
+                    this.autocomplete.items = tags_arc;
                     cx.notify();
                 }
             });

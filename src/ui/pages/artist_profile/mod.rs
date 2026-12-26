@@ -292,12 +292,17 @@ impl ArtistProfileView {
         {
             return;
         }
-        let (session, client) = {
+        let (session, client, cached_detail, cached_socials) = {
             let services = self.services.read(cx);
             let Some(session) = services.session_cloned() else {
                 return;
             };
-            (session, services.client.clone())
+            (
+                session,
+                services.client.clone(),
+                services.read_cache.artists.get(&artist_id).cloned(),
+                services.read_cache.artist_socials.get(&artist_id).cloned(),
+            )
         };
 
         self.state.clear();
@@ -305,48 +310,16 @@ impl ArtistProfileView {
         let generation = self.state.detail_req.begin();
         let session_follow = session.clone();
         let php_session_id = session.php_session_id.clone();
-        cx.notify();
 
-        let client_detail = client.clone();
-        self.state.detail_req.task = Some(cx.spawn(async move |this, cx| {
-            let (result, refreshed) =
-                fetch_with_session_refresh(&client_detail, session, |token| {
-                    let client = client_detail.clone();
-                    async move { client.user_detail(&token, artist_id).await }
-                })
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
-                if let Some(fresh) = refreshed {
-                    this.services
-                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
-                }
-                if !this.state.detail_req.is_current(generation) {
-                    return;
-                }
-                match result {
-                    Ok(detail) => {
-                        if this.state.follow_state == FollowState::NotFollowed
-                            && detail.user.is_followed
-                        {
-                            this.state.follow_state = FollowState::Public;
-                        }
-                        this.state.detail = Some(detail);
-                        this.state.detail_req.finish_ok();
-                    }
-                    Err(error) if error.requires_reauth() => {
-                        this.state.detail_req.finish_ok();
-                        let msg = error.to_string();
-                        this.services
-                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
-                    }
-                    Err(error) => {
-                        this.state.detail_req.finish_err(error.to_string());
-                    }
-                }
-                cx.notify();
-            });
-        }));
+        if let Some(detail) = cached_detail {
+            if detail.user.is_followed {
+                self.state.follow_state = FollowState::Public;
+            }
+            self.state.detail = Some(detail);
+            self.state.detail_req.finish_ok();
+        } else {
+            self.spawn_artist_detail_fetch(artist_id, generation, session, client.clone(), cx);
+        }
 
         let client_follow = client.clone();
         self.state.follow_task = Some(cx.spawn(async move |this, cx| {
@@ -375,24 +348,99 @@ impl ArtistProfileView {
             });
         }));
 
-        self.state.web_socials_task = Some(cx.spawn(async move |this, cx| {
-            let result = client
-                .user_web_social_links(php_session_id.as_ref(), artist_id)
-                .await;
-            if let Ok(links) = result
-                && !links.is_empty()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    if !this.state.detail_req.is_current(generation) {
-                        return;
-                    }
-                    this.state.web_socials = Arc::from(links);
-                    cx.notify();
-                });
-            }
-        }));
+        if let Some(socials) = cached_socials {
+            self.state.web_socials = socials;
+        } else {
+            self.spawn_web_socials_fetch(artist_id, generation, php_session_id, client, cx);
+        }
 
+        cx.notify();
         self.load_works_tab(ArtistTab::Illustrations, false, cx);
+    }
+
+    fn spawn_artist_detail_fetch(
+        &mut self,
+        artist_id: i64,
+        generation: crate::ui::Generation,
+        session: crate::pixiv::AuthSession,
+        client: crate::pixiv::PixivClient,
+        cx: &Context<Self>,
+    ) {
+        self.state.detail_req.task = Some(cx.spawn(async move |this, cx| {
+            let (result, refreshed) = fetch_with_session_refresh(&client, session, |token| {
+                let client = client.clone();
+                async move { client.user_detail(&token, artist_id).await }
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if let Some(fresh) = refreshed {
+                    this.services
+                        .update(cx, |s, cx| s.persist_refreshed_session(fresh, cx));
+                }
+                if !this.state.detail_req.is_current(generation) {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        this.services.update(cx, |services, _| {
+                            services
+                                .read_cache
+                                .artists
+                                .insert(artist_id, detail.clone());
+                        });
+                        if this.state.follow_state == FollowState::NotFollowed
+                            && detail.user.is_followed
+                        {
+                            this.state.follow_state = FollowState::Public;
+                        }
+                        this.state.detail = Some(detail);
+                        this.state.detail_req.finish_ok();
+                    }
+                    Err(error) if error.requires_reauth() => {
+                        this.state.detail_req.finish_ok();
+                        let msg = error.to_string();
+                        this.services
+                            .update(cx, |s, cx| s.request_reconnect(msg, cx));
+                    }
+                    Err(error) => {
+                        this.state.detail_req.finish_err(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn spawn_web_socials_fetch(
+        &mut self,
+        artist_id: i64,
+        generation: crate::ui::Generation,
+        php_session_id: Option<crate::pixiv::PhpSessionId>,
+        client: crate::pixiv::PixivClient,
+        cx: &Context<Self>,
+    ) {
+        self.state.web_socials_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(links) = client
+                .user_web_social_links(php_session_id.as_ref(), artist_id)
+                .await
+            else {
+                return;
+            };
+            let links_arc: Arc<[SocialLink]> = Arc::from(links);
+            let _ = this.update(cx, |this, cx| {
+                this.services.update(cx, |services, _| {
+                    services
+                        .read_cache
+                        .artist_socials
+                        .insert(artist_id, links_arc.clone());
+                });
+                if this.state.detail_req.is_current(generation) && !links_arc.is_empty() {
+                    this.state.web_socials = links_arc;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub fn set_tab(&mut self, tab: ArtistTab, cx: &mut Context<Self>) {
