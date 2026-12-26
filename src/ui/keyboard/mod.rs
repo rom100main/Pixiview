@@ -213,13 +213,13 @@ impl WorkspaceView {
         self.feeds
             .update(cx, |feeds, cx| feeds.set_focused_index(feeds_focused, cx));
         self.search.update(cx, |search, cx| {
-            search.set_focused_index(search_focused, cx)
+            search.set_focused_index(search_focused, cx);
         });
         self.artist.update(cx, |artist, cx| {
-            artist.set_focused_index(artist_focused, cx)
+            artist.set_focused_index(artist_focused, cx);
         });
         self.detail.update(cx, |detail, cx| {
-            detail.set_focused_index(detail_focused, cx)
+            detail.set_focused_index(detail_focused, cx);
         });
     }
 
